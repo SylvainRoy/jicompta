@@ -37,7 +37,7 @@ export default function PaiementForm({
     const grouped: Record<string, { prestation: Prestation; index: number }[]> = {};
 
     prestations.forEach((p, index) => {
-      if (!p.paiement_id) {
+      if (!p.paiement_id && !p.associatif) {
         if (!grouped[p.nom_client]) {
           grouped[p.nom_client] = [];
         }

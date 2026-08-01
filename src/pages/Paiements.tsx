@@ -117,16 +117,8 @@ export default function Paiements() {
     return prestations.filter((p) => p.paiement_id === reference).length;
   };
 
-  // Check if there are unpaid prestations
-  // A prestation is unpaid if it has no paiement_id OR if its payment is not yet encaissé
-  const hasUnpaidPrestations = prestations.some((p) => {
-    if (!p.paiement_id) {
-      return true; // No payment linked
-    }
-    // Check if the linked payment is encaissé
-    const payment = paiements.find(pmt => pmt.reference === p.paiement_id);
-    return payment && !payment.date_encaissement; // Payment exists but not yet encaissé
-  });
+  // Check if there are unpaid prestations (non-associative and without payment reference)
+  const hasUnpaidPrestations = prestations.some((p) => !p.paiement_id && !p.associatif);
 
   // Handlers
   const handleAdd = async (paiement: Paiement, prestationIndices: number[]) => {

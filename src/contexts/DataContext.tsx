@@ -451,7 +451,11 @@ export function DataProvider({ children }: DataProviderProps) {
       for (const index of prestationIndices) {
         const prestation = state.prestations[index];
         if (prestation) {
-          await sheetsService.updatePrestation(index, {
+          const actualRowNumber = prestation._rowNumber;
+          if (actualRowNumber === undefined) {
+            throw new Error('Prestation missing _rowNumber metadata');
+          }
+          await sheetsService.updatePrestation(actualRowNumber, {
             ...prestation,
             paiement_id: reference,
           });

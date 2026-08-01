@@ -28,10 +28,19 @@ describe('PaiementForm', () => {
   const onSubmit = vi.fn().mockResolvedValue(undefined)
   const onCancel = vi.fn()
 
-  it('shows "no unpaid prestations" when none available', () => {
+  it('shows "no unpaid prestations" when only associative or paid prestations exist', () => {
+    const associatifPrestation: Prestation = {
+      date: '2026-03-12',
+      nom_client: 'Association Locale',
+      type_prestation: 'Conseil',
+      montant: 300,
+      _rowNumber: 4,
+      associatif: true,
+    }
+
     render(
       <PaiementForm
-        prestations={[paidPrestation]}
+        prestations={[paidPrestation, associatifPrestation]}
         onSubmit={onSubmit}
         onCancel={onCancel}
       />

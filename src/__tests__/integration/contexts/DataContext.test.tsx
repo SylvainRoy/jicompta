@@ -476,6 +476,39 @@ describe('DataContext', () => {
       vi.useRealTimers()
     })
 
+    it('addPaiement uses prestation._rowNumber when array index differs from _rowNumber', async () => {
+      // Mock prestations where array index (0) has _rowNumber = 5
+      mockSheets.getPrestations.mockResolvedValueOnce({
+        data: [
+          {
+            date: '2026-03-01',
+            nom_client: 'Dupont SARL',
+            type_prestation: 'Conseil',
+            montant: 500,
+            paiement_id: '',
+            associatif: false,
+            _rowNumber: 5,
+          },
+        ],
+      })
+
+      const { result } = await renderDataHook()
+      const newPaiement = { reference: '', client: 'Dupont SARL', total: 500 }
+
+      await act(async () => {
+        await result.current.addPaiement(newPaiement, [0])
+      })
+
+      // Should call sheetsService.updatePrestation with _rowNumber (5), not array index (0)
+      expect(mockSheets.updatePrestation).toHaveBeenCalledWith(
+        5,
+        expect.objectContaining({
+          nom_client: 'Dupont SARL',
+          paiement_id: expect.any(String),
+        })
+      )
+    })
+
     it('addPaiement rejects associative prestations', async () => {
       const { result } = await renderDataHook()
       const paiement = { reference: '', client: 'Association Locale', total: 300 }
