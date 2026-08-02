@@ -3,7 +3,8 @@ import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
 import { STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockClients, mockPrestations, mockPaiements } from '../../mocks/data'
-import { generateFacture, generateRecu } from '@/services/googleDocs'
+import { formatCurrency } from '@/utils/currencyFormatter'
+import { generateFacture, generateRecu, generateTaxReport } from '@/services/googleDocs'
 
 const DOCS_BASE = 'https://docs.googleapis.com/v1'
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
@@ -29,9 +30,9 @@ function setupPdfHandlers() {
       }
       return HttpResponse.json({ files: [] })
     }),
-    // Drive: create year folder
+    // Drive: create year folder / doc file
     http.post(`${DRIVE_BASE}/files`, () => {
-      return HttpResponse.json({ id: 'year-folder-id' })
+      return HttpResponse.json({ id: 'doc-file-id' })
     }),
     // Drive: copy template
     http.post(`${DRIVE_BASE}/files/:id/copy`, () => {
@@ -170,6 +171,26 @@ describe('googleDocs service', () => {
         generateRecu(mockPaiements[0], mockClients[1], [])
       ).rejects.toThrow()
       spy.mockRestore()
+    })
+  })
+
+  describe('generateTaxReport', () => {
+    it('opens tax report in a new tab with monospace formatting', async () => {
+      const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+
+      const filename = await generateTaxReport(
+        2026,
+        mockPrestations,
+        mockPaiements,
+        mockClients,
+        [{ nom: 'Conseil', montant_suggere: 500 }],
+        []
+      )
+
+      expect(filename).toBe('Rapport_Fiscal_2026.html')
+      expect(openSpy).toHaveBeenCalledWith(expect.stringMatching(/^blob:/), '_blank')
+
+      openSpy.mockRestore()
     })
   })
 })

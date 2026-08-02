@@ -151,9 +151,9 @@ export default function Dashboard() {
 
     setIsGeneratingReport(true);
     try {
-      info('Génération du rapport fiscal en cours... Cela peut prendre jusqu\'à 30 secondes.');
-      const filename = await generateTaxReport(selectedYear, prestations, paiements, clients, typesPrestations, depenses);
-      success(`Rapport fiscal ${selectedYear} téléchargé: ${filename}`);
+      info('Génération du rapport fiscal...');
+      await generateTaxReport(selectedYear, prestations, paiements, clients, typesPrestations, depenses);
+      success(`Rapport fiscal ${selectedYear} ouvert dans un nouvel onglet`);
     } catch (error) {
       console.error('Failed to generate tax report:', error);
       notifyError('Échec de la génération du rapport fiscal');
