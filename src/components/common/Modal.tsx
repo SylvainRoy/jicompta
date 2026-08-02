@@ -119,6 +119,7 @@ interface ConfirmModalProps {
   confirmText?: string;
   cancelText?: string;
   variant?: 'danger' | 'primary';
+  isLoading?: boolean;
 }
 
 export function ConfirmModal({
@@ -130,20 +131,21 @@ export function ConfirmModal({
   confirmText = 'Confirmer',
   cancelText = 'Annuler',
   variant = 'primary',
+  isLoading = false,
 }: ConfirmModalProps) {
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={isLoading ? () => {} : onClose}
       title={title}
       size="sm"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={isLoading}>
             {cancelText}
           </Button>
-          <Button variant={variant} onClick={onConfirm}>
-            {confirmText}
+          <Button variant={variant} onClick={onConfirm} disabled={isLoading}>
+            {isLoading ? 'Suppression...' : confirmText}
           </Button>
         </>
       }

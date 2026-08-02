@@ -38,6 +38,7 @@ export default function Depenses() {
     depense: Depense;
     index: number;
   } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const { sortConfig, toggleSort } = useSortConfig<string>('date', 'desc');
 
   // Get unique compte names for filter
@@ -92,13 +93,16 @@ export default function Depenses() {
   };
 
   const handleDelete = async () => {
-    if (!deletingDepense) return;
+    if (!deletingDepense || isDeleting) return;
 
+    setIsDeleting(true);
     try {
       await deleteDepense(deletingDepense.index);
       setDeletingDepense(null);
     } catch (error) {
       // Error is handled by DataContext
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -284,7 +288,7 @@ export default function Depenses() {
       {/* Delete Confirmation Modal */}
       <Modal
         isOpen={!!deletingDepense}
-        onClose={() => setDeletingDepense(null)}
+        onClose={() => !isDeleting && setDeletingDepense(null)}
         title="Supprimer la dépense"
       >
         <div>
@@ -316,6 +320,7 @@ export default function Depenses() {
               variant="secondary"
               onClick={() => setDeletingDepense(null)}
               className="flex-1"
+              disabled={isDeleting}
             >
               Annuler
             </Button>
@@ -323,8 +328,9 @@ export default function Depenses() {
               variant="danger"
               onClick={handleDelete}
               className="flex-1"
+              disabled={isDeleting}
             >
-              Supprimer
+              {isDeleting ? 'Suppression...' : 'Supprimer'}
             </Button>
           </div>
         </div>

@@ -490,19 +490,34 @@ export function DataProvider({ children }: DataProviderProps) {
 
   const deletePaiement = useCallback(async (index: number) => {
     try {
-      const actualRowNumber = state.paiements[index]?._rowNumber;
+      const targetPaiement = state.paiements[index];
+      if (!targetPaiement) {
+        throw new Error('Paiement not found');
+      }
+
+      const actualRowNumber = targetPaiement._rowNumber;
       if (actualRowNumber === undefined) {
         throw new Error('Paiement missing _rowNumber metadata');
       }
+
+      // Unlink linked prestations silently in a single batch request
+      const linkedPrestationRows = state.prestations
+        .filter((p) => p.paiement_id === targetPaiement.reference && p._rowNumber !== undefined)
+        .map((p) => p._rowNumber as number);
+
+      if (linkedPrestationRows.length > 0) {
+        await sheetsService.updatePrestationsPaiementId(linkedPrestationRows, '');
+      }
+
       await sheetsService.deletePaiement(actualRowNumber);
-      await refreshPaiements();
+      await Promise.all([refreshPaiements(), refreshPrestations()]);
       notifySuccess('Paiement supprimé avec succès');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to delete paiement';
       notifyError(message);
       throw error;
     }
-  }, [state.paiements, refreshPaiements, notifyError, notifySuccess]);
+  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess]);
 
   const generateFactureForPaiement = useCallback(async (index: number): Promise<string> => {
     try {

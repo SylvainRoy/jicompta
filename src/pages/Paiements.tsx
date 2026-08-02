@@ -50,6 +50,7 @@ export default function Paiements() {
     paiement: Paiement;
     index: number;
   } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [viewingPaiement, setViewingPaiement] = useState<Paiement | null>(null);
   const { sortConfig, toggleSort } = useSortConfig<string>('reference', 'desc');
 
@@ -134,7 +135,7 @@ export default function Paiements() {
   };
 
   const handleDelete = async () => {
-    if (!deletingPaiement) return;
+    if (!deletingPaiement || isDeleting) return;
 
     const { paiement, index } = deletingPaiement;
 
@@ -143,26 +144,16 @@ export default function Paiements() {
       return;
     }
 
+    setIsDeleting(true);
     try {
-      // Find all prestations linked to this payment
-      const linkedPrestations = prestations
-        .map((p, idx) => ({ prestation: p, index: idx }))
-        .filter(({ prestation }) => prestation.paiement_id === paiement.reference);
-
-      // Unlink prestations first
-      for (const { prestation, index: prestationIndex } of linkedPrestations) {
-        const updatedPrestation = { ...prestation, paiement_id: '' };
-        await updatePrestation(prestationIndex, updatedPrestation);
-      }
-
-      // Delete the payment
+      // Delete the payment (linked prestations are unlinked silently in DataContext)
       await deletePaiement(index);
-
-      // Close modal
       setDeletingPaiement(null);
     } catch (error) {
       console.error('Error deleting payment:', error);
       // Modal will stay open so user can retry or cancel
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -552,7 +543,7 @@ export default function Paiements() {
       {deletingPaiement && (
         <Modal
           isOpen={true}
-          onClose={() => setDeletingPaiement(null)}
+          onClose={() => !isDeleting && setDeletingPaiement(null)}
           title="Supprimer le paiement"
           size="sm"
         >
@@ -567,14 +558,16 @@ export default function Paiements() {
               <Button
                 onClick={() => setDeletingPaiement(null)}
                 variant="secondary"
+                disabled={isDeleting}
               >
                 Annuler
               </Button>
               <Button
                 onClick={handleDelete}
                 variant="danger"
+                disabled={isDeleting}
               >
-                Supprimer
+                {isDeleting ? 'Suppression...' : 'Supprimer'}
               </Button>
             </div>
           </div>

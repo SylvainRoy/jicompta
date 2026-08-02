@@ -21,6 +21,7 @@ export default function Clients() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<{ client: Client; index: number } | null>(null);
   const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Filtered clients based on search
   const filteredClients = useMemo(() => {
@@ -54,13 +55,16 @@ export default function Clients() {
   };
 
   const handleDelete = async () => {
-    if (deletingIndex !== null) {
+    if (deletingIndex !== null && !isDeleting) {
+      setIsDeleting(true);
       try {
         await deleteClient(deletingIndex);
         setDeletingIndex(null);
       } catch (error) {
         // Error is handled in DataContext
         setDeletingIndex(null);
+      } finally {
+        setIsDeleting(false);
       }
     }
   };
@@ -254,7 +258,7 @@ export default function Clients() {
       {/* Delete Confirmation */}
       <ConfirmModal
         isOpen={deletingIndex !== null}
-        onClose={() => setDeletingIndex(null)}
+        onClose={() => !isDeleting && setDeletingIndex(null)}
         onConfirm={handleDelete}
         title="Supprimer le client"
         message={`Êtes-vous sûr de vouloir supprimer le client "${
@@ -263,6 +267,7 @@ export default function Clients() {
         confirmText="Supprimer"
         cancelText="Annuler"
         variant="danger"
+        isLoading={isDeleting}
       />
     </div>
   );

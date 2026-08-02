@@ -43,6 +43,7 @@ export default function Prestations() {
     index: number;
   } | null>(null);
   const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [highlightedRowNumber, setHighlightedRowNumber] = useState<number | null>(null);
   const { sortConfig, toggleSort } = useSortConfig<string>('date', 'desc');
 
@@ -171,13 +172,16 @@ export default function Prestations() {
   };
 
   const handleDelete = async () => {
-    if (deletingIndex !== null) {
+    if (deletingIndex !== null && !isDeleting) {
+      setIsDeleting(true);
       try {
         await deletePrestation(deletingIndex);
         setDeletingIndex(null);
       } catch (error) {
         // Error is handled in DataContext
         setDeletingIndex(null);
+      } finally {
+        setIsDeleting(false);
       }
     }
   };
@@ -549,13 +553,14 @@ export default function Prestations() {
       {/* Delete Confirmation */}
       <ConfirmModal
         isOpen={deletingIndex !== null}
-        onClose={() => setDeletingIndex(null)}
+        onClose={() => !isDeleting && setDeletingIndex(null)}
         onConfirm={handleDelete}
         title="Supprimer la prestation"
         message={`Êtes-vous sûr de vouloir supprimer cette prestation ? Cette action est irréversible.`}
         confirmText="Supprimer"
         cancelText="Annuler"
         variant="danger"
+        isLoading={isDeleting}
       />
     </div>
   );

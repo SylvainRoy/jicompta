@@ -22,6 +22,7 @@ export default function TypesPrestations() {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingType, setEditingType] = useState<{ type: TypePrestation; index: number } | null>(null);
   const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Filtered types based on search
   const filteredTypes = useMemo(() => {
@@ -50,13 +51,16 @@ export default function TypesPrestations() {
   };
 
   const handleDelete = async () => {
-    if (deletingIndex !== null) {
+    if (deletingIndex !== null && !isDeleting) {
+      setIsDeleting(true);
       try {
         await deleteTypePrestation(deletingIndex);
         setDeletingIndex(null);
       } catch (error) {
         // Error is handled in DataContext
         setDeletingIndex(null);
+      } finally {
+        setIsDeleting(false);
       }
     }
   };
@@ -240,7 +244,7 @@ export default function TypesPrestations() {
       {/* Delete Confirmation */}
       <ConfirmModal
         isOpen={deletingIndex !== null}
-        onClose={() => setDeletingIndex(null)}
+        onClose={() => !isDeleting && setDeletingIndex(null)}
         onConfirm={handleDelete}
         title="Supprimer le type de prestation"
         message={`Êtes-vous sûr de vouloir supprimer le type "${
@@ -249,6 +253,7 @@ export default function TypesPrestations() {
         confirmText="Supprimer"
         cancelText="Annuler"
         variant="danger"
+        isLoading={isDeleting}
       />
     </div>
   );
