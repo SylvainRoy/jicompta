@@ -20,11 +20,9 @@ import Button from '@/components/common/Button';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
 
 export default function Settings() {
-  const { config, isConfigured, saveConfig, clearConfig } = useConfig();
+  const { config, isConfigured, saveConfig } = useConfig();
   const { success, error: notifyError, warning, info } = useNotification();
   const { refreshAll } = useData();
-  const [isResetting, setIsResetting] = useState(false);
-  const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [backups, setBackups] = useState<Backup[]>([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState(false);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
@@ -44,28 +42,6 @@ export default function Settings() {
   const [isSwitching, setIsSwitching] = useState(false);
   const [isAddingRepo, setIsAddingRepo] = useState(false);
   const [isLinkingRepo, setIsLinkingRepo] = useState(false);
-
-  const handleReset = async () => {
-    setIsResetting(true);
-    try {
-      warning('Création d\'une nouvelle configuration...');
-      const newConfig = await autoSetup();
-      saveConfig(newConfig);
-      success('Configuration réinitialisée avec succès!');
-      setShowResetConfirm(false);
-    } catch (error) {
-      console.error('Reset failed:', error);
-      notifyError('Échec de la réinitialisation');
-    } finally {
-      setIsResetting(false);
-    }
-  };
-
-  const handleClearConfig = () => {
-    clearConfig();
-    success('Configuration effacée');
-    setShowResetConfirm(false);
-  };
 
   // Load repositories and backups on mount
   useEffect(() => {
@@ -705,41 +681,6 @@ export default function Settings() {
             )}
           </section>
 
-          {/* SECTION 5 : Zone dangereuse */}
-          <section className="bg-white rounded-lg shadow border border-red-200 p-6">
-            <div className="flex items-center gap-3 mb-4 pb-3 border-b border-red-100">
-              <div className="p-2 bg-red-50 text-red-600 rounded-lg">
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                </svg>
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-red-900">Zone dangereuse</h2>
-                <p className="text-xs text-red-600">Réinitialisation ou effacement de la configuration locale</p>
-              </div>
-            </div>
-
-            <p className="text-sm text-gray-600 mb-4">
-              Réinitialiser la configuration créera de nouvelles ressources dans votre Google Drive sans supprimer les anciennes.
-            </p>
-
-            <div className="flex flex-wrap gap-3">
-              <Button
-                onClick={() => setShowResetConfirm(true)}
-                variant="secondary"
-                disabled={isResetting}
-              >
-                Réinitialiser la configuration
-              </Button>
-              <Button
-                onClick={handleClearConfig}
-                variant="secondary"
-                disabled={isResetting}
-              >
-                Effacer la configuration locale
-              </Button>
-            </div>
-          </section>
         </>
       )}
 
@@ -775,38 +716,6 @@ export default function Settings() {
       </p>
 
       {/* Modals */}
-      {showResetConfirm && (
-        <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-            <h3 className="text-lg font-semibold text-gray-900 mb-3">
-              Confirmer la réinitialisation
-            </h3>
-            <p className="text-gray-600 mb-6 text-sm">
-              Êtes-vous sûr de vouloir créer une nouvelle configuration?
-              Cela créera de nouvelles ressources dans votre Drive (les anciennes ne seront pas supprimées).
-            </p>
-            <div className="flex gap-3">
-              <Button
-                onClick={handleReset}
-                variant="primary"
-                disabled={isResetting}
-                fullWidth
-              >
-                {isResetting ? 'Création...' : 'Confirmer'}
-              </Button>
-              <Button
-                onClick={() => setShowResetConfirm(false)}
-                variant="secondary"
-                disabled={isResetting}
-                fullWidth
-              >
-                Annuler
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {showRestoreConfirm && (
         <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
