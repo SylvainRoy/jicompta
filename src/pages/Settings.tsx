@@ -15,7 +15,7 @@ import {
 import {
   getClients, getTypesPrestations, getPrestations, getPaiements, getDepenses, logAudit,
 } from '@/services/googleSheets';
-import { auditDatabaseReport, type AuditReport } from '@/utils/auditDatabase';
+import { auditDatabaseReport, openAuditReportInNewTab, type AuditReport } from '@/utils/auditDatabase';
 import Button from '@/components/common/Button';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
 
@@ -101,7 +101,6 @@ export default function Settings() {
       info('Création de la sauvegarde en cours...');
       const backup = await createBackup(config.spreadsheetId, config.folderComptabiliteId);
       success(`Sauvegarde créée: ${backup.name}`);
-      // Reload backups list
       await loadBackupsList();
     } catch (error) {
       console.error('Failed to create backup:', error);
@@ -120,7 +119,6 @@ export default function Settings() {
       await restoreFromBackup(backup.id, config.spreadsheetId);
       success('Sauvegarde restaurée avec succès!');
       setShowRestoreConfirm(null);
-      // Refresh data
       await refreshAll();
     } catch (error) {
       console.error('Failed to restore backup:', error);
@@ -131,7 +129,6 @@ export default function Settings() {
   };
 
   const formatBackupDate = (dateStr: string) => {
-    // dateStr format: YYMMDD
     if (dateStr.length !== 6) return dateStr;
     const year = `20${dateStr.slice(0, 2)}`;
     const month = dateStr.slice(2, 4);
@@ -140,7 +137,6 @@ export default function Settings() {
   };
 
   const formatBackupTime = (timeStr: string) => {
-    // timeStr format: HHMMSS
     if (timeStr.length !== 6) return timeStr;
     const hours = timeStr.slice(0, 2);
     const minutes = timeStr.slice(2, 4);
@@ -154,7 +150,6 @@ export default function Settings() {
       await deleteBackup(backup.id);
       success(`Sauvegarde supprimée: ${backup.name}`);
       setShowDeleteConfirm(null);
-      // Reload backups list
       await loadBackupsList();
     } catch (error) {
       console.error('Failed to delete backup:', error);
@@ -166,10 +161,8 @@ export default function Settings() {
 
   const handleAudit = async () => {
     setIsAuditing(true);
-    setAuditReport(null);
     try {
       info('Audit de la base de données en cours...');
-      // Fetch fresh data directly from Google Sheets to audit the current state
       const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
         getClients(),
         getTypesPrestations(),
@@ -193,8 +186,8 @@ export default function Settings() {
         warning(`Audit terminé : ${report.errorCount} erreur(s), ${report.warningCount} avertissement(s) (${report.passedChecks}/${report.totalChecks} vérifications valides)`);
       }
 
-      // Record the audit in the journal
       await logAudit(report);
+      openAuditReportInNewTab(report, config?.folderName || 'Dépôt');
     } catch (error) {
       console.error('Audit failed:', error);
       notifyError('Échec de l\'audit de la base de données');
@@ -226,7 +219,6 @@ export default function Settings() {
 
     setIsAddingRepo(true);
     try {
-      // First try to detect an existing setup in that folder
       info(`Recherche de "${name}" dans Google Drive...`);
       const existing = await checkExistingSetup(name);
 
@@ -236,7 +228,6 @@ export default function Settings() {
         await refreshAll();
         success(`Dépôt existant "${name}" trouvé et activé`);
       } else {
-        // Create a new repository
         info(`Création du dépôt "${name}"...`);
         const newConfig = await autoSetup(name);
         saveConfig(newConfig);
@@ -303,152 +294,71 @@ export default function Settings() {
   };
 
   return (
-    <div className="w-full max-w-4xl mx-auto">
-      <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 mb-6">Paramètres</h1>
-
-      {/* Configuration Status */}
-      <div className="bg-white rounded-lg shadow mb-6 p-6">
-        <div className="flex items-center justify-between mb-4">
-          <h2 className="text-xl font-semibold text-gray-900">Configuration</h2>
-          {isConfigured && (
-            <span className="px-3 py-1 text-sm font-semibold text-green-800 bg-green-100 rounded-full">
-              Configuré
-            </span>
-          )}
-          {!isConfigured && (
-            <span className="px-3 py-1 text-sm font-semibold text-yellow-800 bg-yellow-100 rounded-full">
-              Non configuré
-            </span>
-          )}
+    <div className="w-full max-w-4xl mx-auto space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Paramètres</h1>
+          <p className="text-sm text-gray-600 mt-1">
+            Gérez vos dépôts, sauvegardes, accès au contenu et audits de la base de données.
+          </p>
         </div>
+        {isConfigured ? (
+          <span className="px-3 py-1 text-xs font-semibold text-green-800 bg-green-100 rounded-full flex items-center gap-1.5">
+            <span className="w-2 h-2 bg-green-600 rounded-full"></span>
+            Dépôt configuré
+          </span>
+        ) : (
+          <span className="px-3 py-1 text-xs font-semibold text-yellow-800 bg-yellow-100 rounded-full flex items-center gap-1.5">
+            <span className="w-2 h-2 bg-yellow-600 rounded-full"></span>
+            Non configuré
+          </span>
+        )}
+      </div>
 
-        {isConfigured && config && (
-          <>
-            <p className="text-sm text-gray-600 mb-4">
-              Configuration créée le {formatDateForDisplay(config.setupDate.split('T')[0])}
-              {' '}&middot; Version du schéma : {LATEST_SCHEMA_VERSION}
-              {' '}&middot; Emplacement :{' '}
-              <button
-                onClick={() => openInDrive(config.folderComptabiliteId, 'folder')}
-                className="text-blue-600 hover:text-blue-800 underline"
-              >
-                Mon Drive/Comptabilite/
-              </button>
-            </p>
-
-            <div className="space-y-4">
-              {/* Spreadsheet */}
-              <div className="border border-gray-200 rounded-lg p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="text-sm font-medium text-gray-900 mb-1">Tableur JiCompta</h3>
-                    <p className="text-xs text-gray-500 font-mono break-all">{config.spreadsheetId}</p>
-                  </div>
-                  <button
-                    onClick={() => openInDrive(config.spreadsheetId, 'spreadsheet')}
-                    className="ml-2 px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
-                  >
-                    Ouvrir
-                  </button>
-                </div>
+      {isConfigured && config && (
+        <>
+          {/* SECTION 1 : Sélection du dépôt */}
+          <section className="bg-white rounded-lg shadow border border-gray-200 p-6">
+            <div className="flex items-center gap-3 mb-4 pb-3 border-b border-gray-200">
+              <div className="p-2 bg-blue-50 text-blue-600 rounded-lg">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+                </svg>
               </div>
-
-              {/* Modèle de Facture */}
-              <div className="border border-gray-200 rounded-lg p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="text-sm font-medium text-gray-900 mb-1">Modèle de Facture</h3>
-                    <p className="text-xs text-gray-500 font-mono break-all">{config.templateFactureId}</p>
-                  </div>
-                  <button
-                    onClick={() => openInDrive(config.templateFactureId, 'document')}
-                    className="ml-2 px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
-                  >
-                    Ouvrir
-                  </button>
-                </div>
-              </div>
-
-              {/* Modèle de Reçu */}
-              <div className="border border-gray-200 rounded-lg p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="text-sm font-medium text-gray-900 mb-1">Modèle de Reçu</h3>
-                    <p className="text-xs text-gray-500 font-mono break-all">{config.templateRecuId}</p>
-                  </div>
-                  <button
-                    onClick={() => openInDrive(config.templateRecuId, 'document')}
-                    className="ml-2 px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
-                  >
-                    Ouvrir
-                  </button>
-                </div>
-              </div>
-
-              {/* Dossier Factures */}
-              <div className="border border-gray-200 rounded-lg p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="text-sm font-medium text-gray-900 mb-1">Dossier Factures</h3>
-                    <p className="text-xs text-gray-500 font-mono break-all">{config.folderFacturesId}</p>
-                  </div>
-                  <button
-                    onClick={() => openInDrive(config.folderFacturesId, 'folder')}
-                    className="ml-2 px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
-                  >
-                    Ouvrir
-                  </button>
-                </div>
-              </div>
-
-              {/* Dossier Reçus */}
-              <div className="border border-gray-200 rounded-lg p-4">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <h3 className="text-sm font-medium text-gray-900 mb-1">Dossier Reçus</h3>
-                    <p className="text-xs text-gray-500 font-mono break-all">{config.folderRecusId}</p>
-                  </div>
-                  <button
-                    onClick={() => openInDrive(config.folderRecusId, 'folder')}
-                    className="ml-2 px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors"
-                  >
-                    Ouvrir
-                  </button>
-                </div>
+              <div>
+                <h2 className="text-lg font-semibold text-gray-900">Sélection du dépôt</h2>
+                <p className="text-xs text-gray-500">Ajout et sélection du dépôt à utiliser dans Google Drive</p>
               </div>
             </div>
 
-            {/* Repository Management Section */}
-            <div className="mt-6 pt-6 border-t border-gray-200">
-              <h3 className="text-sm font-medium text-gray-900 mb-1">Dépôts</h3>
-              <p className="text-sm text-gray-600 mb-4">
-                Gérez vos dépôts de données dans Google Drive
-              </p>
+            {/* Repositories List */}
+            <div className="space-y-3 mb-6">
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                Dépôts enregistrés ({repositories.length})
+              </h3>
 
-              {/* Repository List */}
-              <div className="space-y-2 mb-4">
+              <div className="space-y-2">
                 {repositories.map((repo) => {
                   const isActive = repo.folderComptabiliteId === config.folderComptabiliteId;
                   return (
                     <div
                       key={repo.folderComptabiliteId}
-                      className={`flex items-center justify-between border rounded-lg p-3 ${
-                        isActive ? 'border-blue-300 bg-blue-50' : 'border-gray-200'
+                      className={`flex items-center justify-between border rounded-lg p-3 transition-colors ${
+                        isActive ? 'border-blue-400 bg-blue-50/60' : 'border-gray-200 hover:bg-gray-50'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {isActive && (
-                          <span className="flex-shrink-0 w-2 h-2 bg-blue-600 rounded-full" />
-                        )}
+                        <span className={`flex-shrink-0 w-2.5 h-2.5 rounded-full ${isActive ? 'bg-blue-600' : 'bg-gray-300'}`} />
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-gray-900 truncate">
-                            {repo.folderName}
+                            {repo.folderName} {isActive && <span className="text-xs font-normal text-blue-600 ml-1">(actif)</span>}
                           </p>
                           <p className="text-xs text-gray-500 font-mono truncate" title={repo.folderComptabiliteId}>
-                            {repo.folderComptabiliteId}
+                            ID: {repo.folderComptabiliteId}
                           </p>
                         </div>
                       </div>
+
                       <div className="flex items-center gap-2 flex-shrink-0">
                         {!isActive && (
                           <>
@@ -480,390 +390,398 @@ export default function Settings() {
                   );
                 })}
               </div>
+            </div>
 
-              {/* Add New Repository */}
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newRepoName}
-                  onChange={(e) => setNewRepoName(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && !isAddingRepo && newRepoName.trim() && handleAddRepo()}
-                  placeholder="Nom du nouveau dépôt (ex: Association)"
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                  disabled={isAddingRepo}
-                />
-                <Button
-                  onClick={handleAddRepo}
-                  variant="secondary"
-                  disabled={isAddingRepo || !newRepoName.trim()}
-                >
-                  {isAddingRepo ? 'Création...' : 'Ajouter'}
-                </Button>
+            {/* Add or Link Repository Form */}
+            <div className="pt-4 border-t border-gray-100 space-y-4">
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
+                Ajouter ou lier un dépôt
+              </h3>
+
+              {/* Add by Name */}
+              <div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newRepoName}
+                    onChange={(e) => setNewRepoName(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && !isAddingRepo && newRepoName.trim() && handleAddRepo()}
+                    placeholder="Nom du dépôt (ex: Association)"
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    disabled={isAddingRepo}
+                  />
+                  <Button
+                    onClick={handleAddRepo}
+                    variant="secondary"
+                    disabled={isAddingRepo || !newRepoName.trim()}
+                  >
+                    {isAddingRepo ? 'Création...' : 'Ajouter / Détecter'}
+                  </Button>
+                </div>
+                <p className="text-xs text-gray-500 mt-1">
+                  Si le dépôt existe dans Google Drive, il sera détecté automatiquement. Sinon, il sera créé.
+                </p>
               </div>
-              <p className="text-xs text-gray-500 mt-2 mb-4">
-                Si le dépôt existe dans Google Drive, il sera détecté automatiquement. Sinon, il sera créé.
-              </p>
 
               {/* Link by Folder ID */}
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newRepoId}
-                  onChange={(e) => setNewRepoId(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && !isLinkingRepo && newRepoId.trim() && handleLinkRepoById()}
-                  placeholder="ID du dossier Google Drive"
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                  disabled={isLinkingRepo}
-                />
-                <Button
-                  onClick={handleLinkRepoById}
-                  variant="secondary"
-                  disabled={isLinkingRepo || !newRepoId.trim()}
-                >
-                  {isLinkingRepo ? 'Recherche...' : 'Lier'}
-                </Button>
+              <div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newRepoId}
+                    onChange={(e) => setNewRepoId(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && !isLinkingRepo && newRepoId.trim() && handleLinkRepoById()}
+                    placeholder="ID du dossier Google Drive"
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                    disabled={isLinkingRepo}
+                  />
+                  <Button
+                    onClick={handleLinkRepoById}
+                    variant="secondary"
+                    disabled={isLinkingRepo || !newRepoId.trim()}
+                  >
+                    {isLinkingRepo ? 'Recherche...' : 'Lier par ID'}
+                  </Button>
+                </div>
+                <p className="text-xs text-gray-500 mt-1">
+                  Liez directement un dépôt existant à partir de l'ID de son dossier Google Drive.
+                </p>
               </div>
-              <p className="text-xs text-gray-500 mt-2">
-                Liez un dépôt existant en utilisant l'ID du dossier Google Drive.
-              </p>
             </div>
+          </section>
 
-            {/* Backup & Restore Section */}
-            <div className="mt-6 pt-6 border-t border-gray-200">
-              <div className="flex items-center justify-between mb-4">
+          {/* SECTION 2 : Accès au contenu du dépôt */}
+          <section className="bg-white rounded-lg shadow border border-gray-200 p-6">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-200">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-indigo-50 text-indigo-600 rounded-lg">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                  </svg>
+                </div>
                 <div>
-                  <h3 className="text-sm font-medium text-gray-900">Sauvegarde & Restauration</h3>
-                  <p className="text-sm text-gray-600 mt-1">
-                    Créez des sauvegardes de vos données et restaurez-les si nécessaire
+                  <h2 className="text-lg font-semibold text-gray-900">Accès au contenu du dépôt</h2>
+                  <p className="text-xs text-gray-500">
+                    Version du schéma : <span className="font-semibold text-gray-800">{LATEST_SCHEMA_VERSION}</span>
                   </p>
                 </div>
-                <Button
-                  onClick={handleCreateBackup}
-                  variant="primary"
-                  disabled={isCreatingBackup}
-                >
-                  {isCreatingBackup ? 'Création...' : '+ Créer une sauvegarde'}
-                </Button>
               </div>
 
-              {/* Backups List */}
-              {isLoadingBackups ? (
-                <div className="text-center py-8">
-                  <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-                  <p className="text-sm text-gray-600 mt-2">Chargement des sauvegardes...</p>
+              <button
+                onClick={() => openInDrive(config.folderComptabiliteId, 'folder')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors"
+              >
+                <span>Ouvrir le dossier du dépôt</span>
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+                Éléments et identifiants Google Drive
+              </h3>
+
+              {/* Grid of Resources */}
+              <div className="grid grid-cols-1 gap-3">
+                {/* Tableur */}
+                <div className="flex items-center justify-between border border-gray-200 rounded-lg p-3 hover:bg-gray-50 transition-colors">
+                  <div className="min-w-0 pr-2">
+                    <p className="text-sm font-medium text-gray-900">Tableur JiCompta</p>
+                    <p className="text-xs text-gray-500 font-mono truncate" title={config.spreadsheetId}>
+                      ID: {config.spreadsheetId}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => openInDrive(config.spreadsheetId, 'spreadsheet')}
+                    className="px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors flex-shrink-0"
+                  >
+                    Ouvrir Tableur
+                  </button>
                 </div>
-              ) : backups.length === 0 ? (
-                <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 text-center">
-                  <svg className="w-12 h-12 text-gray-400 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+
+                {/* Modèle de Facture */}
+                <div className="flex items-center justify-between border border-gray-200 rounded-lg p-3 hover:bg-gray-50 transition-colors">
+                  <div className="min-w-0 pr-2">
+                    <p className="text-sm font-medium text-gray-900">Modèle de Facture</p>
+                    <p className="text-xs text-gray-500 font-mono truncate" title={config.templateFactureId}>
+                      ID: {config.templateFactureId}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => openInDrive(config.templateFactureId, 'document')}
+                    className="px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors flex-shrink-0"
+                  >
+                    Ouvrir Modèle
+                  </button>
+                </div>
+
+                {/* Modèle de Reçu */}
+                <div className="flex items-center justify-between border border-gray-200 rounded-lg p-3 hover:bg-gray-50 transition-colors">
+                  <div className="min-w-0 pr-2">
+                    <p className="text-sm font-medium text-gray-900">Modèle de Reçu</p>
+                    <p className="text-xs text-gray-500 font-mono truncate" title={config.templateRecuId}>
+                      ID: {config.templateRecuId}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => openInDrive(config.templateRecuId, 'document')}
+                    className="px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors flex-shrink-0"
+                  >
+                    Ouvrir Modèle
+                  </button>
+                </div>
+
+                {/* Dossier Factures */}
+                <div className="flex items-center justify-between border border-gray-200 rounded-lg p-3 hover:bg-gray-50 transition-colors">
+                  <div className="min-w-0 pr-2">
+                    <p className="text-sm font-medium text-gray-900">Dossier Factures</p>
+                    <p className="text-xs text-gray-500 font-mono truncate" title={config.folderFacturesId}>
+                      ID: {config.folderFacturesId}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => openInDrive(config.folderFacturesId, 'folder')}
+                    className="px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors flex-shrink-0"
+                  >
+                    Ouvrir Dossier
+                  </button>
+                </div>
+
+                {/* Dossier Reçus */}
+                <div className="flex items-center justify-between border border-gray-200 rounded-lg p-3 hover:bg-gray-50 transition-colors">
+                  <div className="min-w-0 pr-2">
+                    <p className="text-sm font-medium text-gray-900">Dossier Reçus</p>
+                    <p className="text-xs text-gray-500 font-mono truncate" title={config.folderRecusId}>
+                      ID: {config.folderRecusId}
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => openInDrive(config.folderRecusId, 'folder')}
+                    className="px-3 py-1 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded transition-colors flex-shrink-0"
+                  >
+                    Ouvrir Dossier
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 3 : Sauvegarde & Restauration du dépôt */}
+          <section className="bg-white rounded-lg shadow border border-gray-200 p-6">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-200">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-emerald-50 text-emerald-600 rounded-lg">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
                   </svg>
-                  <p className="text-gray-600 text-sm">Aucune sauvegarde disponible</p>
-                  <p className="text-gray-500 text-xs mt-1">Créez votre première sauvegarde pour sécuriser vos données</p>
                 </div>
-              ) : (
-                <div className="space-y-2">
-                  {backups.map((backup) => (
-                    <div
-                      key={backup.id}
-                      className="flex flex-wrap items-center justify-between gap-2 border border-gray-200 rounded-lg p-4 hover:bg-gray-50 transition-colors"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="flex-shrink-0 w-10 h-10 bg-blue-100 rounded-lg flex items-center justify-center">
-                          <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
-                          </svg>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-gray-900 truncate">{backup.name}</p>
-                          <p className="text-xs text-gray-500">
-                            Créé le {formatBackupDate(backup.date)} à {formatBackupTime(backup.time)}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
-                        <button
-                          onClick={() => openInDrive(backup.id, 'spreadsheet')}
-                          className="px-3 py-1 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded transition-colors"
-                          title="Ouvrir dans Drive"
-                        >
-                          Voir
-                        </button>
-                        <button
-                          onClick={() => setShowRestoreConfirm(backup)}
-                          className="px-3 py-1 text-xs font-medium text-orange-600 bg-orange-50 hover:bg-orange-100 rounded transition-colors"
-                          disabled={isRestoring || isDeleting}
-                        >
-                          Restaurer
-                        </button>
-                        <button
-                          onClick={() => setShowDeleteConfirm(backup)}
-                          className="px-3 py-1 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded transition-colors"
-                          title="Supprimer"
-                          disabled={isDeleting}
-                        >
-                          Supprimer
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                <div>
+                  <h2 className="text-lg font-semibold text-gray-900">Sauvegarde & Restauration du dépôt</h2>
+                  <p className="text-xs text-gray-500">Création et restauration des sauvegardes du dépôt</p>
                 </div>
-              )}
+              </div>
+
+              <Button
+                onClick={handleCreateBackup}
+                variant="primary"
+                disabled={isCreatingBackup}
+              >
+                {isCreatingBackup ? 'Création...' : '+ Créer une sauvegarde'}
+              </Button>
             </div>
 
-            {/* Database Audit Section */}
-            <div className="mt-6 pt-6 border-t border-gray-200">
-              <div className="flex items-center justify-between mb-4">
+            {/* Backups List */}
+            {isLoadingBackups ? (
+              <div className="text-center py-8">
+                <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                <p className="text-sm text-gray-600 mt-2">Chargement des sauvegardes...</p>
+              </div>
+            ) : backups.length === 0 ? (
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-6 text-center">
+                <svg className="w-12 h-12 text-gray-400 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
+                </svg>
+                <p className="text-gray-600 text-sm">Aucune sauvegarde disponible</p>
+                <p className="text-gray-500 text-xs mt-1">Créez votre première sauvegarde pour sécuriser vos données</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {backups.map((backup) => (
+                  <div
+                    key={backup.id}
+                    className="flex flex-wrap items-center justify-between gap-2 border border-gray-200 rounded-lg p-3.5 hover:bg-gray-50 transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex-shrink-0 w-9 h-9 bg-emerald-100 rounded-lg flex items-center justify-center">
+                        <svg className="w-5 h-5 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 8h14M5 8a2 2 0 110-4h14a2 2 0 110 4M5 8v10a2 2 0 002 2h10a2 2 0 002-2V8m-9 4h4" />
+                        </svg>
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-gray-900 truncate">{backup.name}</p>
+                        <p className="text-xs text-gray-500">
+                          Créé le {formatBackupDate(backup.date)} à {formatBackupTime(backup.time)}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 flex-shrink-0 ml-auto">
+                      <button
+                        onClick={() => openInDrive(backup.id, 'spreadsheet')}
+                        className="px-3 py-1 text-xs font-medium text-gray-600 bg-gray-100 hover:bg-gray-200 rounded transition-colors"
+                        title="Ouvrir dans Drive"
+                      >
+                        Voir
+                      </button>
+                      <button
+                        onClick={() => setShowRestoreConfirm(backup)}
+                        className="px-3 py-1 text-xs font-medium text-orange-600 bg-orange-50 hover:bg-orange-100 rounded transition-colors"
+                        disabled={isRestoring || isDeleting}
+                      >
+                        Restaurer
+                      </button>
+                      <button
+                        onClick={() => setShowDeleteConfirm(backup)}
+                        className="px-3 py-1 text-xs font-medium text-red-600 bg-red-50 hover:bg-red-100 rounded transition-colors"
+                        title="Supprimer"
+                        disabled={isDeleting}
+                      >
+                        Supprimer
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* SECTION 4 : Audit du dépôt */}
+          <section className="bg-white rounded-lg shadow border border-gray-200 p-6">
+            <div className="flex items-center justify-between mb-4 pb-3 border-b border-gray-200">
+              <div className="flex items-center gap-3">
+                <div className="p-2 bg-amber-50 text-amber-600 rounded-lg">
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </div>
                 <div>
-                  <h3 className="text-sm font-medium text-gray-900">Audit de la base de données</h3>
-                  <p className="text-sm text-gray-600 mt-1">
-                    Vérifiez la cohérence des données: références croisées, doublons, totaux des paiements, formats
+                  <h2 className="text-lg font-semibold text-gray-900">Audit du dépôt</h2>
+                  <p className="text-xs text-gray-500">Génère un rapport d'audit détaillé et l'ouvre dans une nouvelle page</p>
+                </div>
+              </div>
+
+              <Button
+                onClick={handleAudit}
+                variant="primary"
+                disabled={isAuditing}
+              >
+                {isAuditing ? 'Génération...' : '🔍 Auditer le dépôt'}
+              </Button>
+            </div>
+
+            <p className="text-sm text-gray-600 mb-4">
+              L'audit vérifie l'intégrité de vos données (références croisées, doublons, totaux des paiements et formats) et l'enregistre dans le journal d'activité.
+            </p>
+
+            {auditReport !== null && (
+              <div className="bg-gray-50 border border-gray-200 rounded-lg p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-gray-900">
+                    Dernier audit généré : {auditReport.passedChecks}/{auditReport.totalChecks} contrôles validés
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {auditReport.errorCount} erreur(s), {auditReport.warningCount} avertissement(s)
                   </p>
                 </div>
                 <Button
-                  onClick={handleAudit}
-                  variant="primary"
-                  disabled={isAuditing}
+                  onClick={() => openAuditReportInNewTab(auditReport, config?.folderName || 'Dépôt')}
+                  variant="secondary"
+                  size="sm"
                 >
-                  {isAuditing ? 'Audit en cours...' : '🔍 Auditer la base'}
+                  Ouvrir l'audit dans un nouvel onglet
                 </Button>
               </div>
+            )}
+          </section>
 
-              {auditReport !== null && (
-                <div className="space-y-4">
-                  {/* Status Summary Banner */}
-                  {auditReport.issues.length === 0 ? (
-                    <div className="bg-green-50 border border-green-200 rounded-lg p-4 flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <svg className="w-6 h-6 text-green-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        <div>
-                          <p className="text-sm font-semibold text-green-900">
-                            Base de données 100% conforme
-                          </p>
-                          <p className="text-xs text-green-700 mt-0.5">
-                            {auditReport.passedChecks} sur {auditReport.totalChecks} vérifications effectuées avec succès.
-                          </p>
-                        </div>
-                      </div>
-                      <span className="px-3 py-1 text-xs font-semibold text-green-800 bg-green-200 rounded-full">
-                        {auditReport.passedChecks}/{auditReport.totalChecks} OK
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <svg className="w-6 h-6 text-amber-600 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                        </svg>
-                        <div>
-                          <p className="text-sm font-semibold text-amber-900">
-                            Incohérences détectées dans la base de données
-                          </p>
-                          <p className="text-xs text-amber-700 mt-0.5">
-                            {auditReport.passedChecks} sur {auditReport.totalChecks} vérifications réussies.
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex gap-2 text-xs">
-                        {auditReport.errorCount > 0 && (
-                          <span className="px-3 py-1 font-semibold text-red-800 bg-red-100 rounded-full">
-                            {auditReport.errorCount} erreur(s)
-                          </span>
-                        )}
-                        {auditReport.warningCount > 0 && (
-                          <span className="px-3 py-1 font-semibold text-orange-800 bg-orange-100 rounded-full">
-                            {auditReport.warningCount} avertissement(s)
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* List of Audited Categories & Individual Checks */}
-                  <div className="space-y-3">
-                    <h4 className="text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                      Détail des vérifications ({auditReport.totalChecks} contrôles)
-                    </h4>
-
-                    {auditReport.categories.map((cat) => (
-                      <div key={cat.categorie} className="border border-gray-200 rounded-lg overflow-hidden bg-white">
-                        <div className="bg-gray-50 px-4 py-2.5 border-b border-gray-200 flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <h5 className="text-sm font-semibold text-gray-900">{cat.categorie}</h5>
-                            <span className="text-xs text-gray-500">
-                              ({cat.checks.filter((c) => c.status === 'succes').length}/{cat.checks.length} validés)
-                            </span>
-                          </div>
-                          {cat.status === 'succes' ? (
-                            <span className="px-2.5 py-0.5 text-xs font-medium text-green-800 bg-green-100 rounded-full flex items-center gap-1">
-                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                              </svg>
-                              Conforme
-                            </span>
-                          ) : cat.status === 'erreur' ? (
-                            <span className="px-2.5 py-0.5 text-xs font-medium text-red-800 bg-red-100 rounded-full">
-                              Erreur
-                            </span>
-                          ) : (
-                            <span className="px-2.5 py-0.5 text-xs font-medium text-orange-800 bg-orange-100 rounded-full">
-                              Avertissement
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="divide-y divide-gray-100 p-2">
-                          {cat.checks.map((check) => (
-                            <div key={check.id} className="p-2.5 text-sm">
-                              <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                  {check.status === 'succes' && (
-                                    <span className="flex-shrink-0 text-green-600 font-bold">✓</span>
-                                  )}
-                                  {check.status === 'erreur' && (
-                                    <span className="flex-shrink-0 text-red-600 font-bold">✕</span>
-                                  )}
-                                  {check.status === 'avertissement' && (
-                                    <span className="flex-shrink-0 text-orange-500 font-bold">⚠️</span>
-                                  )}
-                                  <span
-                                    className={`font-medium ${
-                                      check.status === 'succes'
-                                        ? 'text-gray-700'
-                                        : check.status === 'erreur'
-                                        ? 'text-red-900'
-                                        : 'text-orange-900'
-                                    }`}
-                                  >
-                                    {check.title}
-                                  </span>
-                                </div>
-                                {check.status === 'succes' && (
-                                  <span className="text-xs text-green-600 font-medium bg-green-50 px-2 py-0.5 rounded">
-                                    OK
-                                  </span>
-                                )}
-                              </div>
-
-                              {check.issues.length > 0 && (
-                                <ul className="mt-2 ml-6 space-y-1">
-                                  {check.issues.map((issue, idx) => (
-                                    <li key={idx} className="flex items-start gap-2 text-xs">
-                                      <span
-                                        className={`flex-shrink-0 mt-1 w-1.5 h-1.5 rounded-full ${
-                                          issue.severity === 'erreur' ? 'bg-red-500' : 'bg-orange-400'
-                                        }`}
-                                      />
-                                      <span className="text-gray-600">{issue.message}</span>
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Reset Section */}
-            <div className="mt-6 pt-6 border-t border-gray-200">
-              <h3 className="text-sm font-medium text-gray-900 mb-2">Zone dangereuse</h3>
-              <p className="text-sm text-gray-600 mb-4">
-                Réinitialiser la configuration créera de nouvelles ressources dans votre Drive.
-                Les anciennes ressources ne seront pas supprimées.
-              </p>
-              <div className="flex gap-3">
-                <Button
-                  onClick={() => setShowResetConfirm(true)}
-                  variant="secondary"
-                  disabled={isResetting}
-                >
-                  Réinitialiser la configuration
-                </Button>
-                <Button
-                  onClick={handleClearConfig}
-                  variant="secondary"
-                  disabled={isResetting}
-                >
-                  Effacer la configuration locale
-                </Button>
+          {/* SECTION 5 : Zone dangereuse */}
+          <section className="bg-white rounded-lg shadow border border-red-200 p-6">
+            <div className="flex items-center gap-3 mb-4 pb-3 border-b border-red-100">
+              <div className="p-2 bg-red-50 text-red-600 rounded-lg">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                </svg>
+              </div>
+              <div>
+                <h2 className="text-lg font-semibold text-red-900">Zone dangereuse</h2>
+                <p className="text-xs text-red-600">Réinitialisation ou effacement de la configuration locale</p>
               </div>
             </div>
-          </>
-        )}
 
-        {!isConfigured && (
-          <div className="text-center py-8">
-            <p className="text-gray-600 mb-4">
-              Aucune configuration trouvée. Veuillez lancer le setup automatique depuis la page de connexion.
+            <p className="text-sm text-gray-600 mb-4">
+              Réinitialiser la configuration créera de nouvelles ressources dans votre Google Drive sans supprimer les anciennes.
             </p>
-          </div>
-        )}
-      </div>
 
-      {/* Info Section */}
+            <div className="flex flex-wrap gap-3">
+              <Button
+                onClick={() => setShowResetConfirm(true)}
+                variant="secondary"
+                disabled={isResetting}
+              >
+                Réinitialiser la configuration
+              </Button>
+              <Button
+                onClick={handleClearConfig}
+                variant="secondary"
+                disabled={isResetting}
+              >
+                Effacer la configuration locale
+              </Button>
+            </div>
+          </section>
+        </>
+      )}
+
+      {!isConfigured && (
+        <div className="bg-white rounded-lg shadow p-8 text-center border border-gray-200">
+          <p className="text-gray-600 mb-4">
+            Aucune configuration trouvée. Veuillez lancer le setup automatique depuis la page de connexion.
+          </p>
+        </div>
+      )}
+
+      {/* Info Card */}
       <div className="bg-blue-50 border border-blue-200 rounded-lg p-6">
-        <h2 className="text-lg font-semibold text-blue-900 mb-3">À propos de la configuration</h2>
-        <ul className="text-sm text-blue-800 space-y-2">
+        <h2 className="text-base font-semibold text-blue-900 mb-3">À propos de la configuration</h2>
+        <ul className="text-xs text-blue-800 space-y-2">
           <li className="flex items-start gap-2">
-            <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-              <path
-                fillRule="evenodd"
-                d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-                clipRule="evenodd"
-              />
-            </svg>
-            <span>La configuration est stockée localement dans votre navigateur</span>
+            <span className="font-bold">•</span>
+            <span>La configuration et la liste des dépôts sont stockées localement dans votre navigateur</span>
           </li>
           <li className="flex items-start gap-2">
-            <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-              <path
-                fillRule="evenodd"
-                d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-                clipRule="evenodd"
-              />
-            </svg>
+            <span className="font-bold">•</span>
             <span>Toutes vos données restent dans votre Google Drive personnel</span>
           </li>
           <li className="flex items-start gap-2">
-            <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-              <path
-                fillRule="evenodd"
-                d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-                clipRule="evenodd"
-              />
-            </svg>
-            <span>Vous pouvez personnaliser les templates directement dans Google Docs</span>
-          </li>
-          <li className="flex items-start gap-2">
-            <svg className="w-5 h-5 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-              <path
-                fillRule="evenodd"
-                d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2v-3a1 1 0 00-1-1H9z"
-                clipRule="evenodd"
-              />
-            </svg>
-            <span>En cas de problème, réinitialisez la configuration pour repartir de zéro</span>
+            <span className="font-bold">•</span>
+            <span>Vous pouvez personnaliser les modèles de facture et de reçu directement dans Google Docs</span>
           </li>
         </ul>
       </div>
-      <p className="text-xs text-gray-400 text-center mt-2">
+
+      <p className="text-xs text-gray-400 text-center">
         Build {__BUILD_DATE__} &middot; {__COMMIT_HASH__}
       </p>
 
-      {/* Reset Confirmation Modal */}
+      {/* Modals */}
       {showResetConfirm && (
         <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
             <h3 className="text-lg font-semibold text-gray-900 mb-3">
               Confirmer la réinitialisation
             </h3>
-            <p className="text-gray-600 mb-6">
+            <p className="text-gray-600 mb-6 text-sm">
               Êtes-vous sûr de vouloir créer une nouvelle configuration?
               Cela créera de nouvelles ressources dans votre Drive (les anciennes ne seront pas supprimées).
             </p>
@@ -889,7 +807,6 @@ export default function Settings() {
         </div>
       )}
 
-      {/* Restore Confirmation Modal */}
       {showRestoreConfirm && (
         <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
@@ -903,7 +820,7 @@ export default function Settings() {
                 Confirmer la restauration
               </h3>
             </div>
-            <p className="text-gray-600 mb-2">
+            <p className="text-gray-600 mb-2 text-sm">
               Êtes-vous sûr de vouloir restaurer depuis la sauvegarde:
             </p>
             <p className="text-sm font-medium text-gray-900 bg-gray-100 rounded px-3 py-2 mb-4">
@@ -934,7 +851,6 @@ export default function Settings() {
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 bg-gray-900 bg-opacity-50 flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
@@ -948,7 +864,7 @@ export default function Settings() {
                 Confirmer la suppression
               </h3>
             </div>
-            <p className="text-gray-600 mb-2">
+            <p className="text-gray-600 mb-2 text-sm">
               Êtes-vous sûr de vouloir supprimer la sauvegarde:
             </p>
             <p className="text-sm font-medium text-gray-900 bg-gray-100 rounded px-3 py-2 mb-4">

@@ -413,3 +413,273 @@ export function auditDatabaseReport(data: AuditData): AuditReport {
 export function auditDatabase(data: AuditData): AuditIssue[] {
   return auditDatabaseReport(data).issues;
 }
+
+/**
+ * Generate a standalone HTML document for the audit report.
+ */
+export function generateAuditHTML(report: AuditReport, repoName: string = 'Dépôt'): string {
+  const nowStr = new Date().toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  const isPerfect = report.issues.length === 0;
+
+  const categoriesHTML = report.categories.map((cat) => {
+    const passedCount = cat.checks.filter((c) => c.status === 'succes').length;
+    const catBadgeClass = cat.status === 'succes'
+      ? 'badge-success'
+      : cat.status === 'erreur'
+      ? 'badge-danger'
+      : 'badge-warning';
+    const catBadgeLabel = cat.status === 'succes'
+      ? 'Conforme'
+      : cat.status === 'erreur'
+      ? 'Erreur'
+      : 'Avertissement';
+
+    const checksHTML = cat.checks.map((check) => {
+      const icon = check.status === 'succes' ? '✓' : check.status === 'erreur' ? '✕' : '⚠️';
+      const iconClass = check.status === 'succes' ? 'icon-success' : check.status === 'erreur' ? 'icon-danger' : 'icon-warning';
+
+      const issuesListHTML = check.issues.length > 0
+        ? `<ul class="issue-list">
+            ${check.issues.map((i) => `
+              <li class="issue-item ${i.severity === 'erreur' ? 'issue-danger' : 'issue-warning'}">
+                <span class="issue-bullet"></span>
+                <span>${i.message}</span>
+              </li>
+            `).join('')}
+          </ul>`
+        : '';
+
+      return `
+        <div class="check-card">
+          <div class="check-header">
+            <span class="check-icon ${iconClass}">${icon}</span>
+            <span class="check-title">${check.title}</span>
+            ${check.status === 'succes' ? '<span class="status-ok">OK</span>' : ''}
+          </div>
+          ${issuesListHTML}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="category-block">
+        <div class="category-header">
+          <div>
+            <h3 class="category-title">${cat.categorie}</h3>
+            <span class="category-subtitle">(${passedCount}/${cat.checks.length} vérifications validées)</span>
+          </div>
+          <span class="badge ${catBadgeClass}">${catBadgeLabel}</span>
+        </div>
+        <div class="category-body">
+          ${checksHTML}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <title>Rapport d'Audit JiCompta - ${repoName}</title>
+  <style>
+    :root {
+      --primary: #2563eb;
+      --success: #16a34a;
+      --warning: #d97706;
+      --danger: #dc2626;
+      --bg: #f8fafc;
+      --card-bg: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #64748b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 32px 16px;
+    }
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 24px;
+      padding-bottom: 16px;
+      border-bottom: 2px solid var(--border);
+    }
+    .header-title h1 {
+      font-size: 24px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .header-title p {
+      font-size: 14px;
+      color: var(--text-muted);
+    }
+    .btn-print {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-weight: 600;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .btn-print:hover { opacity: 0.9; }
+    .banner {
+      padding: 16px 20px;
+      border-radius: 8px;
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .banner-success { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; }
+    .banner-warning { background: #fffbeb; border: 1px solid #fef08a; color: #92400e; }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .stat-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      text-align: center;
+    }
+    .stat-val { font-size: 24px; font-weight: 700; }
+    .stat-lbl { font-size: 13px; color: var(--text-muted); }
+    .category-block {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 20px;
+      overflow: hidden;
+    }
+    .category-header {
+      background: #f1f5f9;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .category-title { font-size: 16px; font-weight: 600; }
+    .category-subtitle { font-size: 12px; color: var(--text-muted); margin-left: 6px; }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 10px;
+      border-radius: 12px;
+    }
+    .badge-success { background: #dcfce7; color: #15803d; }
+    .badge-warning { background: #fef3c7; color: #b45309; }
+    .badge-danger { background: #fee2e2; color: #b91c1c; }
+    .category-body { padding: 12px 16px; }
+    .check-card { padding: 8px 0; border-bottom: 1px solid #f1f5f9; }
+    .check-card:last-child { border-bottom: none; }
+    .check-header { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+    .icon-success { color: var(--success); font-weight: bold; }
+    .icon-danger { color: var(--danger); font-weight: bold; }
+    .icon-warning { color: var(--warning); font-weight: bold; }
+    .check-title { font-weight: 500; }
+    .status-ok { font-size: 11px; background: #f0fdf4; color: #166534; padding: 2px 6px; border-radius: 4px; font-weight: 600; margin-left: auto; }
+    .issue-list { margin-top: 6px; margin-left: 24px; list-style: none; }
+    .issue-item { font-size: 13px; display: flex; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
+    .issue-danger { color: #991b1b; }
+    .issue-warning { color: #92400e; }
+    .issue-bullet { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; }
+    .issue-danger .issue-bullet { background: var(--danger); }
+    .issue-warning .issue-bullet { background: var(--warning); }
+    .footer { text-align: center; font-size: 12px; color: var(--text-muted); margin-top: 32px; }
+    @media print {
+      .btn-print { display: none; }
+      body { padding: 0; background: #fff; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="header-title">
+        <h1>Rapport d'Audit JiCompta</h1>
+        <p>Dépôt : <strong>${repoName}</strong> &bull; Généré le ${nowStr}</p>
+      </div>
+      <button class="btn-print" onclick="window.print()">Imprimer / PDF</button>
+    </div>
+
+    <div class="banner ${isPerfect ? 'banner-success' : 'banner-warning'}">
+      <div>
+        <h2 style="font-size: 16px; font-weight: 700;">
+          ${isPerfect ? '✓ Base de données 100% conforme' : '⚠️ Incohérences détectées dans la base de données'}
+        </h2>
+        <p style="font-size: 13px; margin-top: 2px;">
+          ${report.passedChecks} sur ${report.totalChecks} contrôles de cohérence validés avec succès.
+        </p>
+      </div>
+      <span class="badge ${isPerfect ? 'badge-success' : 'badge-warning'}">
+        ${report.passedChecks}/${report.totalChecks} OK
+      </span>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-val" style="color: var(--primary);">${report.totalChecks}</div>
+        <div class="stat-lbl">Contrôles effectués</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val" style="color: var(--success);">${report.passedChecks}</div>
+        <div class="stat-lbl">Vérifications valides</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val" style="color: var(--danger);">${report.errorCount}</div>
+        <div class="stat-lbl">Erreur(s)</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-val" style="color: var(--warning);">${report.warningCount}</div>
+        <div class="stat-lbl">Avertissement(s)</div>
+      </div>
+    </div>
+
+    <div class="categories">
+      ${categoriesHTML}
+    </div>
+
+    <div class="footer">
+      JiCompta &bull; Rapport d'Audit &bull; ${nowStr}
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Open the generated audit report HTML in a new browser tab/window.
+ */
+export function openAuditReportInNewTab(report: AuditReport, repoName: string = 'Dépôt'): void {
+  const html = generateAuditHTML(report, repoName);
+  const win = window.open('', '_blank');
+  if (win) {
+    win.document.write(html);
+    win.document.close();
+  }
+}
+
