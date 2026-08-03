@@ -24,6 +24,7 @@ const ACTION_LABELS: Record<JournalAction, string> = {
   MODIFICATION: 'Modification',
   SUPPRESSION: 'Suppression',
   AUDIT: 'Audit',
+  ERREUR: 'Erreur',
 };
 
 const ACTION_BADGE: Record<JournalAction, string> = {
@@ -31,6 +32,7 @@ const ACTION_BADGE: Record<JournalAction, string> = {
   MODIFICATION: 'bg-blue-100 text-blue-800',
   SUPPRESSION: 'bg-red-100 text-red-800',
   AUDIT: 'bg-purple-100 text-purple-800',
+  ERREUR: 'bg-red-100 text-red-900 border border-red-200',
 };
 
 const ACTION_DOT: Record<JournalAction, string> = {
@@ -38,6 +40,7 @@ const ACTION_DOT: Record<JournalAction, string> = {
   MODIFICATION: 'bg-blue-500',
   SUPPRESSION: 'bg-red-500',
   AUDIT: 'bg-purple-500',
+  ERREUR: 'bg-red-600',
 };
 
 /** Friendly French label for each known entity type */
@@ -293,6 +296,7 @@ export default function Journal() {
                 <option value="MODIFICATION">Modifications</option>
                 <option value="SUPPRESSION">Suppressions</option>
                 <option value="AUDIT">Audits</option>
+                <option value="ERREUR">Erreurs</option>
               </select>
               <select
                 value={entiteFilter}

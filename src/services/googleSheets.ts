@@ -268,7 +268,7 @@ async function writeRange(range: string, values: unknown[][]): Promise<void> {
 
 // ==================== JOURNAL ====================
 
-type JournalAction = 'AJOUT' | 'MODIFICATION' | 'SUPPRESSION' | 'AUDIT';
+type JournalAction = 'AJOUT' | 'MODIFICATION' | 'SUPPRESSION' | 'AUDIT' | 'ERREUR';
 
 interface JournalEntry {
   action: JournalAction;
@@ -303,6 +303,10 @@ async function readRowAsObject(sheetTab: string, rowIndex: number): Promise<Reco
  */
 async function appendJournalEntry(entry: JournalEntry): Promise<void> {
   try {
+    const token = getAccessToken();
+    const spreadsheetId = getConfigValue('spreadsheetId');
+    if (!token || !spreadsheetId) return;
+
     const timestamp = new Date().toISOString();
     const row = [
       timestamp,
@@ -317,6 +321,35 @@ async function appendJournalEntry(entry: JournalEntry): Promise<void> {
   } catch {
     // Journal writes must never break normal operations
   }
+}
+
+/**
+ * Record an error event in the journal.
+ */
+export async function logErrorEntry(
+  entite: string,
+  identifiant: string,
+  description: string,
+  details?: Record<string, unknown> | unknown
+): Promise<void> {
+  const apresObj: Record<string, unknown> = {};
+  if (details instanceof Error) {
+    apresObj.message = details.message;
+    if (details.stack) apresObj.stack = details.stack;
+  } else if (details && typeof details === 'object') {
+    Object.assign(apresObj, details);
+  } else if (details !== undefined) {
+    apresObj.details = String(details);
+  }
+
+  await appendJournalEntry({
+    action: 'ERREUR',
+    entite,
+    identifiant,
+    description,
+    avant: null,
+    apres: Object.keys(apresObj).length > 0 ? apresObj : null,
+  });
 }
 
 /** Parse a JSON snapshot cell into an object, tolerating empty/invalid values */
