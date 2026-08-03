@@ -15,6 +15,10 @@ import {
   listBackups,
   deleteBackup,
   runMigrations,
+  getEnvironment,
+  verifyEnvironmentAccess,
+  clearEnvironmentCache,
+  PRODUCTION_DOMAIN,
   LATEST_SCHEMA_VERSION,
 } from '@/services/googleSetup'
 
@@ -36,6 +40,7 @@ function seedConfig() {
 describe('googleSetup service', () => {
   beforeEach(() => {
     seedAuth()
+    clearEnvironmentCache()
   })
 
   // ==================== loadConfig ====================
@@ -311,7 +316,7 @@ describe('googleSetup service', () => {
           const path = decodeURIComponent(new URL(request.url).pathname)
           if (path.includes('_Meta')) {
             return HttpResponse.json({
-              values: [['schema_version', String(LATEST_SCHEMA_VERSION)]],
+              values: [['schema_version', String(LATEST_SCHEMA_VERSION)], ['environment', 'test']],
             })
           }
           return HttpResponse.json({ values: [] })
@@ -348,9 +353,9 @@ describe('googleSetup service', () => {
         http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
           const path = decodeURIComponent(new URL(request.url).pathname)
           if (path.includes('_Meta')) {
-            // Return version 0 — all migrations pending
+            // Return version 0 and environment test
             return HttpResponse.json({
-              values: [['schema_version', '0']],
+              values: [['schema_version', '0'], ['environment', 'test']],
             })
           }
           if (path.includes('Prestation!F1')) {
@@ -380,6 +385,65 @@ describe('googleSetup service', () => {
       expect(spy).toHaveBeenCalledWith(expect.stringContaining('migration'))
       spy.mockRestore()
       warnSpy.mockRestore()
+    })
+  })
+
+  describe('getEnvironment and verifyEnvironmentAccess', () => {
+    it('returns environment from _Meta tab', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          return HttpResponse.json({
+            values: [['schema_version', '5'], ['environment', 'test']],
+          })
+        })
+      )
+      const env = await getEnvironment('test-sheet')
+      expect(env).toBe('test')
+    })
+
+    it('defaults to production if environment key is missing', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          return HttpResponse.json({
+            values: [['schema_version', '5']],
+          })
+        })
+      )
+      const env = await getEnvironment('test-sheet')
+      expect(env).toBe('production')
+    })
+
+    it('allows production environment when on PRODUCTION_DOMAIN', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          return HttpResponse.json({
+            values: [['environment', 'production']],
+          })
+        })
+      )
+      await expect(verifyEnvironmentAccess('test-sheet', PRODUCTION_DOMAIN)).resolves.not.toThrow()
+    })
+
+    it('blocks production environment when on non-production domain', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          return HttpResponse.json({
+            values: [['environment', 'production']],
+          })
+        })
+      )
+      await expect(verifyEnvironmentAccess('test-sheet', 'localhost')).rejects.toThrow(/Accès réservé exclusivement au domaine/)
+    })
+
+    it('allows test environment on any domain', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          return HttpResponse.json({
+            values: [['environment', 'test']],
+          })
+        })
+      )
+      await expect(verifyEnvironmentAccess('test-sheet', 'localhost')).resolves.not.toThrow()
     })
   })
 

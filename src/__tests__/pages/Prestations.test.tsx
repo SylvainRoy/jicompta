@@ -200,8 +200,8 @@ describe('Prestations page', () => {
   it('shows payment reference link for prestations with paiement_id', () => {
     renderPage()
 
-    // The desktop table shows "#2603050001" as a button
-    const refButtons = screen.getAllByText('#2603050001')
+    // The desktop table shows "#2603050001" as a button (or inside ActionMenu), mobile shows "Paiement #..."
+    const refButtons = screen.getAllByText(/#2603050001/)
     expect(refButtons.length).toBeGreaterThanOrEqual(1)
   })
 
@@ -211,7 +211,7 @@ describe('Prestations page', () => {
     renderPage()
 
     // Click the first reference link found
-    const refButtons = screen.getAllByText('#2603050001')
+    const refButtons = screen.getAllByText(/#2603050001/)
     await user.click(refButtons[0])
 
     expect(mockNavigate).toHaveBeenCalledWith('/paiements?viewPayment=2603050001')

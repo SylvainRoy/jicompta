@@ -9,7 +9,7 @@ import { useNotification } from '@/contexts/NotificationContext';
 import { useData } from '@/contexts/DataContext';
 import {
   autoSetup, checkExistingSetup, checkExistingSetupById, createBackup, listBackups,
-  restoreFromBackup, deleteBackup, LATEST_SCHEMA_VERSION, loadRepositories, removeRepository,
+  restoreFromBackup, deleteBackup, LATEST_SCHEMA_VERSION, getEnvironment, loadRepositories, removeRepository,
   type Backup, type SetupConfig,
 } from '@/services/googleSetup';
 import {
@@ -43,14 +43,19 @@ export default function Settings() {
   const [isAddingRepo, setIsAddingRepo] = useState(false);
   const [isLinkingRepo, setIsLinkingRepo] = useState(false);
 
-  // Load repositories and backups on mount
+  // Load repositories, backups, and environment on mount/config change
   useEffect(() => {
     setRepositories(loadRepositories());
   }, []);
 
+  const [repoEnvironment, setRepoEnvironment] = useState<string | null>(null);
+
   useEffect(() => {
     if (isConfigured && config) {
       loadBackupsList();
+      if (config.spreadsheetId) {
+        getEnvironment(config.spreadsheetId).then(setRepoEnvironment).catch(() => setRepoEnvironment('production'));
+      }
     }
   }, [isConfigured, config]);
 
@@ -439,6 +444,12 @@ export default function Settings() {
                   <h2 className="text-lg font-semibold text-gray-900">Accès au contenu du dépôt</h2>
                   <p className="text-xs text-gray-500">
                     Version du schéma : <span className="font-semibold text-gray-800">{LATEST_SCHEMA_VERSION}</span>
+                    {repoEnvironment && (
+                      <>
+                        <span className="mx-1.5">•</span>
+                        Environnement : <span className={`font-semibold capitalize ${repoEnvironment === 'production' ? 'text-green-700' : 'text-purple-700'}`}>{repoEnvironment}</span>
+                      </>
+                    )}
                   </p>
                 </div>
               </div>

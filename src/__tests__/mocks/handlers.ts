@@ -15,6 +15,12 @@ export const handlers = [
   // Google Sheets API - Read operations
   // ============================================
 
+  http.get(/\/values\/.*_Meta.*/, () => {
+    return HttpResponse.json({
+      values: [['key', 'value'], ['schema_version', '5'], ['environment', 'test']],
+    })
+  }),
+
   http.get(`${SHEETS_BASE}/:spreadsheetId/values/Clients`, () => {
     return HttpResponse.json(
       sheetsValuesResponse(mockSheetsRows.clients.headers, mockSheetsRows.clients.rows)

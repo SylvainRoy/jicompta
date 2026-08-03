@@ -110,7 +110,10 @@ export function DataProvider({ children }: DataProviderProps) {
     setState((prev) => ({ ...prev, isLoading: true, error: null }));
 
     try {
-      // Run migrations before first data load
+      // Verify environment access & run migrations before first data load
+      if (config?.spreadsheetId) {
+        await setupService.verifyEnvironmentAccess(config.spreadsheetId);
+      }
       await runMigrationsIfNeeded();
 
       const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
@@ -132,7 +135,15 @@ export function DataProvider({ children }: DataProviderProps) {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to load data';
-      setState((prev) => ({ ...prev, error: message, isLoading: false }));
+      setState({
+        clients: [],
+        typesPrestations: [],
+        prestations: [],
+        paiements: [],
+        depenses: [],
+        isLoading: false,
+        error: message,
+      });
       notifyError(message);
     }
   }, [notifyError, runMigrationsIfNeeded]);

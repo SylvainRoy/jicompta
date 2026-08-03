@@ -7,7 +7,7 @@
  */
 
 import { getAccessToken } from './googleAuth';
-import { getConfigValue } from './googleSetup';
+import { getConfigValue, verifyEnvironmentAccess } from './googleSetup';
 import { SHEET_TABS } from '@/constants';
 import type {
   Client,
@@ -208,6 +208,10 @@ async function sheetsRequest<T>(
   }
 
   const spreadsheetId = getConfigValue('spreadsheetId');
+  if (spreadsheetId && !endpoint.includes('_Meta')) {
+    await verifyEnvironmentAccess(spreadsheetId);
+  }
+
   const url = `${BASE_URL}/${spreadsheetId}${endpoint}`;
   const options: RequestInit = {
     method,

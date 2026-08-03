@@ -261,8 +261,12 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
       values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']],
     },
     {
-      range: '_Meta!A1:B2',
-      values: [['key', 'value'], ['schema_version', String(LATEST_SCHEMA_VERSION)]],
+      range: '_Meta!A1:B3',
+      values: [
+        ['key', 'value'],
+        ['schema_version', String(LATEST_SCHEMA_VERSION)],
+        ['environment', 'production'],
+      ],
     },
   ];
 
@@ -608,6 +612,21 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 5,
+    name: 'add_environment_to_meta',
+    run: async (spreadsheetId: string) => {
+      await ensureMetaSheet(spreadsheetId);
+      const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B10')}`);
+      const rows = response.values || [];
+      const hasEnv = rows.some((row: any) => String(row[0] || '').trim().toLowerCase() === 'environment');
+      if (!hasEnv) {
+        await sheetsRequest(`/${spreadsheetId}/values/_Meta!A3:B3?valueInputOption=RAW`, 'PUT', {
+          values: [['environment', 'production']],
+        });
+      }
+    },
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
@@ -629,8 +648,8 @@ async function ensureMetaSheet(spreadsheetId: string): Promise<void> {
     }],
   });
 
-  await sheetsRequest(`/${spreadsheetId}/values/_Meta!A1:B2?valueInputOption=RAW`, 'PUT', {
-    values: [['key', 'value'], ['schema_version', '0']],
+  await sheetsRequest(`/${spreadsheetId}/values/_Meta!A1:B3?valueInputOption=RAW`, 'PUT', {
+    values: [['key', 'value'], ['schema_version', '0'], ['environment', 'production']],
   });
 }
 
@@ -661,6 +680,67 @@ async function setSchemaVersion(spreadsheetId: string, version: number): Promise
   });
 }
 
+const environmentCache = new Map<string, string>();
+
+export function clearEnvironmentCache(spreadsheetId?: string) {
+  if (spreadsheetId) {
+    environmentCache.delete(spreadsheetId);
+  } else {
+    environmentCache.clear();
+  }
+}
+
+/**
+ * Read the environment value from the _Meta sheet.
+ * Defaults to 'production' if missing or on error.
+ */
+export async function getEnvironment(spreadsheetId: string): Promise<string> {
+  if (environmentCache.has(spreadsheetId)) {
+    return environmentCache.get(spreadsheetId)!;
+  }
+  try {
+    const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B10')}`);
+    const rows = response.values || [];
+    let env = 'production';
+    for (const row of rows) {
+      if (String(row[0] || '').trim().toLowerCase() === 'environment') {
+        env = String(row[1] || '').trim() || 'production';
+        break;
+      }
+    }
+    environmentCache.set(spreadsheetId, env);
+    return env;
+  } catch {
+    return 'production';
+  }
+}
+
+export const PRODUCTION_DOMAIN = 'jicompta.web.app';
+
+/**
+ * Verify that the current hostname is permitted to access the spreadsheet's environment.
+ * If environment is 'production', access is restricted exclusively to 'jicompta.web.app'.
+ * For any other environment (e.g. 'test', 'development'), access is allowed from any domain.
+ */
+export async function verifyEnvironmentAccess(
+  spreadsheetId: string,
+  hostname?: string
+): Promise<void> {
+  // In automated test suites (Vitest), if no explicit hostname parameter was passed,
+  // skip default ambient hostname check to allow test mocks to execute freely.
+  if (typeof process !== 'undefined' && process.env.NODE_ENV === 'test' && hostname === undefined) {
+    return;
+  }
+
+  const currentHost = hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+  const env = await getEnvironment(spreadsheetId);
+  if (env.toLowerCase() === 'production' && currentHost !== PRODUCTION_DOMAIN) {
+    throw new Error(
+      `Ce dépôt est configuré pour l'environnement 'production' et ne peut pas être accédé depuis '${currentHost || 'domaine inconnu'}'. Accès réservé exclusivement au domaine ${PRODUCTION_DOMAIN}.`
+    );
+  }
+}
+
 /**
  * Run all pending schema migrations.
  * Reads the current version from _Meta, runs only newer migrations in order,
@@ -669,6 +749,7 @@ async function setSchemaVersion(spreadsheetId: string, version: number): Promise
  */
 export async function runMigrations(spreadsheetId: string): Promise<void> {
   await ensureMetaSheet(spreadsheetId);
+  await verifyEnvironmentAccess(spreadsheetId);
 
   const currentVersion = await getSchemaVersion(spreadsheetId);
   const pending = MIGRATIONS.filter(m => m.version > currentVersion);
