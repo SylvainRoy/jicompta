@@ -5,10 +5,11 @@
 
 import { loadAuthData } from './googleAuth';
 import { getConfigValue } from './googleSetup';
-import type { Paiement, Client, Prestation, Depense, Compte } from '@/types';
+import type { Paiement, Client, Prestation, Depense } from '@/types';
 import { TEMPLATE_PLACEHOLDERS, MON_COMPTE } from '@/constants';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
 import { formatCurrency } from '@/utils/currencyFormatter';
+import { compareNames } from '@/utils/search';
 
 const DOCS_API_BASE = 'https://docs.googleapis.com/v1';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -351,15 +352,18 @@ function escapeHtml(str: string): string {
 /**
  * Generate annual tax report and open in a new browser tab
  */
-export async function generateTaxReport(
+/**
+ * Build the plain-text content of the annual tax report.
+ * Pure function (no window/fetch) so it can be unit-tested.
+ */
+export function buildTaxReportText(
   year: number,
   prestations: Prestation[],
   paiements: Paiement[],
   clients: Client[],
   typesPrestations: { nom: string; montant_suggere: number }[],
   depenses: Depense[]
-): Promise<string> {
-  console.log(`Generating tax report for year ${year}`);
+): string {
 
   // Filter data for the year (exclude associative prestations from revenue calculations)
   const yearPrestations = prestations.filter((p) => {
@@ -458,14 +462,27 @@ export async function generateTaxReport(
     return `${labelCol}${amountCol}\n${separator}\n`;
   };
 
+  // Prestations encaissées (rattachées à l'année d'encaissement, pas de réalisation)
+  const encaissedPrestations: Array<Prestation & { date_encaissement: string }> = [];
+  yearPaiements.forEach((pmt) => {
+    const linkedPrestations = prestations.filter((p) => p.paiement_id === pmt.reference);
+    linkedPrestations.forEach((p) => {
+      encaissedPrestations.push({
+        ...p,
+        date_encaissement: pmt.date_encaissement || '',
+      });
+    });
+  });
+
   const documentTitle = `Rapport Fiscal ${year} - JiCompta`;
   let reportText = `${documentTitle}\n\n`;
 
   // Summary
   reportText += `RÉSUMÉ DE L'ANNÉE ${year}\n\n` +
     `Chiffre d'affaires encaissé: ${formatCurrency(totalRevenue)}\n` +
-    `Nombre de clients: ${clients.length}\n` +
-    `Nombre de prestations: ${yearPrestations.length}\n` +
+    `Nombre de clients ayant payé en ${year}: ${new Set(yearPaiements.map((p) => p.client)).size}\n` +
+    `Nombre de prestations encaissées: ${encaissedPrestations.length}\n` +
+    `Nombre de prestations réalisées en ${year}: ${yearPrestations.length}\n` +
     `Nombre de paiements encaissés: ${yearPaiements.length}\n\n\n`;
 
   // Monthly breakdown
@@ -547,19 +564,8 @@ export async function generateTaxReport(
   reportText += formatKeyValueLine('TOTAL', totalByMethod, 65);
   reportText += '\n\n\n';
 
-  // Detailed prestations list
-  const encaissedPrestations: Array<Prestation & { date_encaissement: string }> = [];
-  yearPaiements.forEach((pmt) => {
-    const linkedPrestations = prestations.filter((p) => p.paiement_id === pmt.reference);
-    linkedPrestations.forEach((p) => {
-      encaissedPrestations.push({
-        ...p,
-        date_encaissement: pmt.date_encaissement || '',
-      });
-    });
-  });
-
-  reportText += 'DÉTAIL DES PRESTATIONS ENCAISSÉES\n\n';
+  reportText += 'DÉTAIL DES PRESTATIONS ENCAISSÉES\n' +
+    "Les prestations sont rattachées à l'année de leur encaissement ; certaines peuvent dater de l'année précédente.\n\n";
   encaissedPrestations
     .sort((a, b) => a.date_encaissement.localeCompare(b.date_encaissement))
     .forEach((p) => {
@@ -581,81 +587,84 @@ export async function generateTaxReport(
   const totalPaiements = yearPaiements.reduce((sum, p) => sum + (Number(p.total) || 0), 0);
   reportText += `\n${formatKeyValueLine('TOTAL', totalPaiements, 10)}\n\n\n`;
 
-  // Accounts state
-  const comptesMap = new Map<string, Compte>();
-  const monCompte: Compte = {
-    nom: MON_COMPTE,
-    balance: 0,
-    paiements: [],
-    depenses: [],
+  // Accounts state — opening balance, year movements, closing balance.
+  // Rows with a missing/non-ISO date are ignored (flagged by the audit).
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
+  const isISODate = (d: string | undefined | null): d is string =>
+    !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+
+  interface AccountMovement {
+    date: string;
+    label: string;
+    montant: number;
+  }
+
+  const accountSection = (
+    title: string,
+    creditTitle: string,
+    credits: AccountMovement[],
+    debits: AccountMovement[]
+  ): { text: string; hasContent: boolean } => {
+    const before = (m: AccountMovement) => m.date < yearStart;
+    const during = (m: AccountMovement) => m.date >= yearStart && m.date <= yearEnd;
+    const sum = (list: AccountMovement[]) => list.reduce((acc, m) => acc + m.montant, 0);
+
+    const opening = sum(credits.filter(before)) - sum(debits.filter(before));
+    const yearCredits = credits.filter(during).sort((a, b) => a.date.localeCompare(b.date));
+    const yearDebits = debits.filter(during).sort((a, b) => a.date.localeCompare(b.date));
+    const closing = opening + sum(yearCredits) - sum(yearDebits);
+
+    let text = `${title}:\n`;
+    text += `  Solde au 01/01/${year}: ${formatCurrency(opening)}\n`;
+    if (yearCredits.length === 0 && yearDebits.length === 0) {
+      text += `  Aucun mouvement en ${year}\n`;
+    } else {
+      if (yearCredits.length > 0) {
+        text += `  ${creditTitle} en ${year} (${yearCredits.length}): +${formatCurrency(sum(yearCredits))}\n`;
+        yearCredits.forEach((m) => {
+          text += `    ${formatDateForDisplay(m.date)} - ${m.label} - ${formatCurrency(m.montant)}\n`;
+        });
+      }
+      if (yearDebits.length > 0) {
+        text += `  Dépenses en ${year} (${yearDebits.length}): -${formatCurrency(sum(yearDebits))}\n`;
+        yearDebits.forEach((m) => {
+          text += `    ${formatDateForDisplay(m.date)} - ${m.label} - ${formatCurrency(m.montant)}\n`;
+        });
+      }
+    }
+    text += `  Solde au 31/12/${year}: ${formatCurrency(closing)}\n`;
+
+    const hasContent = opening !== 0 || yearCredits.length > 0 || yearDebits.length > 0;
+    return { text, hasContent };
   };
-  paiements.forEach((paiement) => {
-    if (paiement.date_encaissement) {
-      monCompte.balance += paiement.total;
-      monCompte.paiements!.push(paiement);
+
+  reportText += `ÉTAT DES COMPTES AU 31/12/${year}\n\n`;
+
+  // Mon compte (always shown)
+  const monCompteCredits: AccountMovement[] = paiements
+    .filter((p) => isISODate(p.date_encaissement))
+    .map((p) => ({ date: p.date_encaissement!, label: p.reference, montant: Number(p.total) || 0 }));
+  const monCompteDebits: AccountMovement[] = depenses
+    .filter((d) => d.compte === MON_COMPTE && isISODate(d.date))
+    .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }));
+  reportText += accountSection(MON_COMPTE, 'Paiements encaissés', monCompteCredits, monCompteDebits).text;
+
+  // Client accounts (alphabetical, shown only with opening or year movements)
+  [...clients].sort((a, b) => compareNames(a.nom, b.nom)).forEach((client) => {
+    const clientCredits: AccountMovement[] = prestations
+      .filter((p) => p.nom_client === client.nom && p.associatif && isISODate(p.date))
+      .map((p) => ({ date: p.date, label: p.type_prestation, montant: Number(p.montant) || 0 }));
+    const clientDebits: AccountMovement[] = depenses
+      .filter((d) => d.compte === client.nom && isISODate(d.date))
+      .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }));
+
+    const section = accountSection(client.nom, 'Prestations associatives', clientCredits, clientDebits);
+    if (section.hasContent) {
+      reportText += '\n' + section.text;
     }
   });
-  depenses.forEach((depense) => {
-    if (depense.compte === MON_COMPTE) {
-      monCompte.balance -= depense.montant;
-      monCompte.depenses!.push(depense);
-    }
-  });
-  comptesMap.set(MON_COMPTE, monCompte);
-
-  clients.forEach((client) => {
-    const clientPrestations = prestations.filter(
-      (p) => p.nom_client === client.nom && p.associatif
-    );
-    const clientDepenses = depenses.filter((d) => d.compte === client.nom);
-
-    if (clientPrestations.length > 0 || clientDepenses.length > 0) {
-      let balance = 0;
-      clientPrestations.forEach((prestation) => {
-        balance += prestation.montant;
-      });
-      clientDepenses.forEach((depense) => {
-        balance -= depense.montant;
-      });
-
-      comptesMap.set(client.nom, {
-        nom: client.nom,
-        balance,
-        prestations: clientPrestations,
-        depenses: clientDepenses,
-      });
-    }
-  });
-
-  const comptes = Array.from(comptesMap.values());
-  reportText += 'ÉTAT DES COMPTES\n\n';
-  comptes.forEach((compte) => {
-    reportText += `${compte.nom}:\n`;
-    reportText += `  Solde: ${formatCurrency(compte.balance)}\n`;
-
-    if (compte.paiements && compte.paiements.length > 0) {
-      reportText += `  Paiements encaissés (${compte.paiements.length}):\n`;
-      compte.paiements.forEach((p) => {
-        const date = p.date_encaissement ? formatDateForDisplay(p.date_encaissement) : 'N/A';
-        reportText += `    ${date} - ${p.reference} - ${formatCurrency(p.total)}\n`;
-      });
-    }
-
-    if (compte.prestations && compte.prestations.length > 0) {
-      reportText += `  Prestations associatives (${compte.prestations.length}):\n`;
-      compte.prestations.forEach((p) => {
-        reportText += `    ${formatDateForDisplay(p.date)} - ${p.type_prestation} - ${formatCurrency(p.montant)}\n`;
-      });
-    }
-
-    if (compte.depenses && compte.depenses.length > 0) {
-      reportText += `  Dépenses (${compte.depenses.length}):\n`;
-      compte.depenses.forEach((d) => {
-        reportText += `    ${formatDateForDisplay(d.date)} - ${d.description} - ${formatCurrency(d.montant)}\n`;
-      });
-    }
-    reportText += '\n';
-  });
+  reportText += '\n\n';
 
   // Notes
   reportText += 'NOTES IMPORTANTES\n\n' +
@@ -663,11 +672,25 @@ export async function generateTaxReport(
     `- Seuls les paiements effectivement encaissés sont comptabilisés dans le chiffre d'affaires\n` +
     `- Les prestations associatives ne génèrent pas de revenu et ne sont pas incluses dans le chiffre d'affaires\n` +
     `- Les prestations associatives créditent le compte du client associé\n` +
-    `- L'état des comptes montre les soldes de tous les comptes (prestations associatives - dépenses)\n` +
+    `- L'état des comptes présente pour chaque compte le solde au 01/01/${year}, les mouvements de l'année et le solde au 31/12/${year} ; les opérations postérieures au 31/12/${year} sont exclues\n` +
     `- Les dépenses et le bénéfice par mois et par trimestre ne comptabilisent que les dépenses du compte personnel (${MON_COMPTE})\n` +
     `- Tous les totaux (par mois, par client, par type, par mode, prestations, paiements) correspondent au chiffre d'affaires encaissé\n` +
     `- Montants en EUR\n` +
     `- Rapport généré le ${formatDateForDisplay(new Date().toISOString().split('T')[0])}\n`;
+
+  return reportText;
+}
+
+export async function generateTaxReport(
+  year: number,
+  prestations: Prestation[],
+  paiements: Paiement[],
+  clients: Client[],
+  typesPrestations: { nom: string; montant_suggere: number }[],
+  depenses: Depense[]
+): Promise<string> {
+  console.log(`Generating tax report for year ${year}`);
+  const reportText = buildTaxReportText(year, prestations, paiements, clients, typesPrestations, depenses);
 
   // Build HTML string with monospace styling for perfect column alignment
   const htmlContent = `<!DOCTYPE html>
