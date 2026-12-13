@@ -599,6 +599,44 @@ describe('googleSheets service', () => {
         'Paiement 2603050001 (Martin & Co): le reçu est dans la corbeille',
       ])
     })
+
+    it('reports a file name carrying another paiement reference', async () => {
+      server.use(
+        sheetsGetHandler({
+          Paiement: () =>
+            HttpResponse.json(
+              sheetsValuesResponse(
+                mockSheetsRows.paiements.headers,
+                [
+                  // Both paiements link the SAME file (deduped request)
+                  ['2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                  ['2603150001', 'Dupont SARL', '500', '', '', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                ]
+              )
+            ),
+        })
+      )
+      server.use(
+        http.get(`${DRIVE_BASE}/files/:id`, ({ params }) =>
+          HttpResponse.json({
+            id: params.id,
+            trashed: false,
+            name: 'Facture_2603050001_Martin & Co.pdf',
+          })
+        )
+      )
+
+      const report = await runDatabaseAudit({ verifierFichiers: true })
+
+      const namesCheck = report.categories
+        .find((c) => c.categorie === 'Fichiers')
+        ?.checks.find((c) => c.id === 'fichiers_noms')
+      expect(namesCheck?.status).toBe('erreur')
+      // Only the mismatching paiement errors; the matching one is clean
+      expect(namesCheck?.issues.map((i) => i.message)).toEqual([
+        'Paiement 2603150001 (Dupont SARL): la facture « Facture_2603050001_Martin & Co.pdf » porte la référence 2603050001',
+      ])
+    })
   })
 
   // ==================== Auth guard ====================

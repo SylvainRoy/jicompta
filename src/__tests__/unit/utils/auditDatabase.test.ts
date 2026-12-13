@@ -338,7 +338,7 @@ describe('auditDatabase', () => {
         'Paiement 2601100004 (Bob): la facture a un lien non reconnu : https://example.com/x',
       ]);
       expect(report.errorCount).toBe(4);
-      expect(report.totalChecks).toBe(21);
+      expect(report.totalChecks).toBe(22);
     });
 
     it('marks the Fichiers check as succes when all links are ok', () => {
@@ -352,6 +352,70 @@ describe('auditDatabase', () => {
         ?.checks.find((c) => c.id === 'fichiers_liens');
       expect(check?.status).toBe('succes');
       expect(report.errorCount).toBe(0);
+    });
+
+    it('checks file names against the paiement reference (fichiers_noms)', () => {
+      const result = (
+        kind: 'facture' | 'recu',
+        name: string,
+        reference = '2601100001'
+      ) => ({
+        reference,
+        client: 'Alice',
+        kind,
+        url: 'https://drive.google.com/file/d/aaaaaaaaaa/view',
+        status: 'ok' as const,
+        name,
+      });
+
+      const namesOf = (fichiers: ReturnType<typeof result>[]) =>
+        auditDatabaseReport(baseData(), { fichiers }).categories
+          .find((c) => c.categorie === 'Fichiers')!
+          .checks.find((c) => c.id === 'fichiers_noms')!;
+
+      // Matching name → check succes
+      expect(namesOf([result('facture', 'Facture_2601100001_Alice.pdf')]).status).toBe('succes');
+      // Case-insensitive prefix
+      expect(namesOf([result('facture', 'facture_2601100001_X.pdf')]).status).toBe('succes');
+      // Client name with underscores is not checked
+      expect(namesOf([result('facture', 'Facture_2601100001_Dupont_SARL.pdf')]).status).toBe('succes');
+      // Old 9-digit references
+      expect(
+        namesOf([result('facture', 'Facture_250924007_X.pdf', '250924007')]).status
+      ).toBe('succes');
+
+      // Wrong reference → erreur
+      const wrongRef = namesOf([result('facture', 'Facture_9999999999_Alice.pdf')]);
+      expect(wrongRef.status).toBe('erreur');
+      expect(wrongRef.issues.map((i) => i.message)).toEqual([
+        'Paiement 2601100001 (Alice): la facture « Facture_9999999999_Alice.pdf » porte la référence 9999999999',
+      ]);
+
+      // Recu file in the facture column → erreur
+      const wrongKind = namesOf([result('facture', 'Recu_2601100001_Alice.pdf')]);
+      expect(wrongKind.issues.map((i) => i.message)).toEqual([
+        "Paiement 2601100001 (Alice): la colonne facture pointe vers « Recu_2601100001_Alice.pdf », qui n'est pas une facture",
+      ]);
+
+      // Both wrong → 2 erreurs
+      const both = namesOf([result('recu', 'Facture_9999999999_Alice.pdf')]);
+      expect(both.issues.map((i) => i.message)).toEqual([
+        "Paiement 2601100001 (Alice): la colonne reçu pointe vers « Facture_9999999999_Alice.pdf », qui n'est pas un reçu",
+        'Paiement 2601100001 (Alice): le reçu « Facture_9999999999_Alice.pdf » porte la référence 9999999999',
+      ]);
+
+      // Unexpected name format → avertissement
+      const weird = namesOf([result('facture', 'Copie de facture.pdf')]);
+      expect(weird.status).toBe('avertissement');
+      expect(weird.issues.map((i) => i.message)).toEqual([
+        "Paiement 2601100001 (Alice): le nom de la facture « Copie de facture.pdf » n'est pas au format attendu (Facture_2601100001_…)",
+      ]);
+
+      // Results without a name are skipped
+      const skipped = namesOf([
+        { reference: '2601100001', client: 'Alice', kind: 'facture' as const, url: 'u', status: 'introuvable' as const },
+      ]);
+      expect(skipped.status).toBe('succes');
     });
   });
 });

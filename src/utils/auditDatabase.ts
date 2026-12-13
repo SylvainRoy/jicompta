@@ -372,6 +372,12 @@ export function auditDatabaseReport(data: AuditData, options?: { fichiers?: File
       lien_invalide: '',
     };
 
+    const chkFichiersNoms = createCheck(
+      'fichiers_noms',
+      CATEGORIES.FICHIERS,
+      'Cohérence des noms de fichiers (référence du paiement)'
+    );
+
     options.fichiers.forEach((result) => {
       if (result.status === 'ok') return;
       const doc = result.kind === 'facture' ? 'la facture' : 'le reçu';
@@ -385,7 +391,46 @@ export function auditDatabaseReport(data: AuditData, options?: { fichiers?: File
       );
     });
 
-    allBuckets.push(chkFichiers);
+    options.fichiers.forEach((result) => {
+      if (!result.name) return; // non-ok statuses are handled by fichiers_liens
+      const expectedPrefix = result.kind === 'facture' ? 'Facture' : 'Recu';
+      const article = result.kind === 'facture' ? 'de la facture' : 'du reçu';
+      const match = result.name.match(/^(Facture|Recu)_([^_]+)_/i);
+
+      if (!match) {
+        addIssue(
+          chkFichiersNoms,
+          avertissement(
+            CATEGORIES.FICHIERS,
+            `Paiement ${result.reference} (${result.client}): le nom ${article} « ${result.name} » n'est pas au format attendu (${expectedPrefix}_${result.reference}_…)`
+          )
+        );
+        return;
+      }
+
+      if (match[1].toLowerCase() !== expectedPrefix.toLowerCase()) {
+        addIssue(
+          chkFichiersNoms,
+          erreur(
+            CATEGORIES.FICHIERS,
+            `Paiement ${result.reference} (${result.client}): ${result.kind === 'facture' ? 'la colonne facture' : 'la colonne reçu'} pointe vers « ${result.name} », qui n'est pas ${result.kind === 'facture' ? 'une facture' : 'un reçu'}`
+          )
+        );
+      }
+
+      const refInName = match[2];
+      if (refInName !== result.reference.trim()) {
+        addIssue(
+          chkFichiersNoms,
+          erreur(
+            CATEGORIES.FICHIERS,
+            `Paiement ${result.reference} (${result.client}): ${result.kind === 'facture' ? 'la facture' : 'le reçu'} « ${result.name} » porte la référence ${refInName}`
+          )
+        );
+      }
+    });
+
+    allBuckets.push(chkFichiers, chkFichiersNoms);
     categoryOrder.push(CATEGORIES.FICHIERS);
   }
 

@@ -329,6 +329,43 @@ describe('checkFileLinks', () => {
     expect(progress.every(([, total]) => total === 2)).toBe(true)
   })
 
+  it('returns the file name for ok and trashed files, not for missing ones', async () => {
+    server.use(
+      http.get(`${DRIVE_BASE}/files/:id`, ({ params }) => {
+        const id = params.id as string
+        if (id === 'id-missing01') return HttpResponse.json({ error: 'not found' }, { status: 404 })
+        return HttpResponse.json({ id, trashed: id === 'id-trashed01', name: `Facture_${id}.pdf` })
+      })
+    )
+
+    const results = await checkFileLinks([
+      link({ url: fileIdUrl('id-ok-000001') }),
+      link({ url: fileIdUrl('id-trashed01') }),
+      link({ url: fileIdUrl('id-missing01') }),
+    ])
+
+    expect(results[0].name).toBe('Facture_id-ok-000001.pdf')
+    expect(results[1].name).toBe('Facture_id-trashed01.pdf')
+    expect(results[2].name).toBeUndefined()
+  })
+
+  it('requests the name field and shares it across deduped links', async () => {
+    const requestedUrls: string[] = []
+    server.use(
+      http.get(`${DRIVE_BASE}/files/:id`, ({ request, params }) => {
+        requestedUrls.push(request.url)
+        return HttpResponse.json({ id: params.id, trashed: false, name: 'Recu_X.pdf' })
+      })
+    )
+
+    const results = await checkFileLinks([link(), link({ kind: 'recu' })])
+
+    expect(requestedUrls).toHaveLength(1)
+    expect(new URL(requestedUrls[0]).searchParams.get('fields')).toBe('id,trashed,name')
+    expect(results[0].name).toBe('Recu_X.pdf')
+    expect(results[1].name).toBe('Recu_X.pdf')
+  })
+
   it('never exceeds 5 concurrent requests', async () => {
     let inFlight = 0
     let maxInFlight = 0

@@ -766,6 +766,7 @@ export interface FileLinkToCheck {
 
 export interface FileLinkResult extends FileLinkToCheck {
   status: FileLinkStatus;
+  name?: string;
 }
 
 const FILE_CHECK_CONCURRENCY = 5;
@@ -783,12 +784,12 @@ export function extractDriveFileId(url: string): string | null {
 }
 
 /** Check one Drive file id via files.get (raw fetch — we need the status code). */
-async function checkOneFileId(id: string): Promise<FileLinkStatus> {
+async function checkOneFileId(id: string): Promise<Pick<FileLinkResult, 'status' | 'name'>> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
   const doFetch = () =>
-    fetch(`${DRIVE_API_BASE}/files/${id}?fields=id,trashed&supportsAllDrives=true`, {
+    fetch(`${DRIVE_API_BASE}/files/${id}?fields=id,trashed,name&supportsAllDrives=true`, {
       headers: { Authorization: `Bearer ${user.accessToken}` },
     });
 
@@ -811,14 +812,14 @@ async function checkOneFileId(id: string): Promise<FileLinkStatus> {
   if (response.status === 401) {
     throw new Error("Session expirée : reconnectez-vous puis relancez l'audit.");
   }
-  if (response.status === 404) return 'introuvable';
-  if (response.status === 403) return 'inaccessible';
+  if (response.status === 404) return { status: 'introuvable' };
+  if (response.status === 403) return { status: 'inaccessible' };
   if (response.status === 429 || response.status >= 500) {
     throw new Error(`Vérification des fichiers impossible (erreur Drive ${response.status})`);
   }
 
   const data = await response.json().catch(() => ({}));
-  return data.trashed ? 'corbeille' : 'ok';
+  return { status: data.trashed ? 'corbeille' : 'ok', name: data.name };
 }
 
 /**
@@ -851,9 +852,9 @@ export async function checkFileLinks(
   const worker = async () => {
     let id: string | undefined;
     while ((id = uniqueIds.shift()) !== undefined) {
-      const status = await checkOneFileId(id);
+      const { status, name } = await checkOneFileId(id);
       for (const i of linkIndexesById.get(id)!) {
-        results[i] = { ...links[i], status };
+        results[i] = { ...links[i], status, name };
       }
       done++;
       onProgress?.(done, total);
