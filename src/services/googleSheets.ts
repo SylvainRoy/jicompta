@@ -20,7 +20,7 @@ import type {
 } from '@/types';
 import { auditDatabaseReport } from '@/utils/auditDatabase';
 import type { AuditIssue, AuditReport } from '@/utils/auditDatabase';
-import { checkFileLinks } from './googleDocs';
+import { checkFileLinks, listRepositoryFiles } from './googleDocs';
 import type { FileLinkToCheck } from './googleDocs';
 
 const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -483,7 +483,10 @@ export async function runDatabaseAudit(options?: {
   }
 
   let fichiers;
+  let inventaire;
   if (options?.verifierFichiers) {
+    const inventory = await listRepositoryFiles();
+    inventaire = { files: inventory.files, missingFolders: inventory.missingFolders };
     const links: FileLinkToCheck[] = [];
     for (const p of paiementsRes.data) {
       if (p.facture?.trim()) {
@@ -504,7 +507,7 @@ export async function runDatabaseAudit(options?: {
       paiements: paiementsRes.data,
       depenses: depensesRes.data,
     },
-    fichiers ? { fichiers } : undefined
+    fichiers || inventaire ? { fichiers, inventaire } : undefined
   );
 }
 

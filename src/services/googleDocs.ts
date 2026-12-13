@@ -770,34 +770,27 @@ export interface FileLinkResult extends FileLinkToCheck {
 }
 
 const FILE_CHECK_CONCURRENCY = 5;
-const FILE_ID_PATTERN = '[A-Za-z0-9_-]{10,}';
+
+export { extractDriveFileId } from '@/utils/drive';
+import { extractDriveFileId } from '@/utils/drive';
 
 /**
- * Extract a Drive file id from a share/open link.
- * Supports /d/{id}/ paths (file, document, ...) and ?id={id} / &id={id} params.
+ * GET a Drive URL with the shared error policy: one retry after 1 s on 429/5xx,
+ * a session-expired error on 401, and thrown errors (never statuses) for
+ * API/network failures. Callers map the remaining status codes themselves.
  */
-export function extractDriveFileId(url: string): string | null {
-  const pathMatch = url.match(new RegExp(`/d/(${FILE_ID_PATTERN})`));
-  if (pathMatch) return pathMatch[1];
-  const paramMatch = url.match(new RegExp(`[?&]id=(${FILE_ID_PATTERN})`));
-  return paramMatch ? paramMatch[1] : null;
-}
-
-/** Check one Drive file id via files.get (raw fetch — we need the status code). */
-async function checkOneFileId(id: string): Promise<Pick<FileLinkResult, 'status' | 'name'>> {
+async function driveGet(url: string, errorPrefix: string): Promise<Response> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
   const doFetch = () =>
-    fetch(`${DRIVE_API_BASE}/files/${id}?fields=id,trashed,name&supportsAllDrives=true`, {
-      headers: { Authorization: `Bearer ${user.accessToken}` },
-    });
+    fetch(url, { headers: { Authorization: `Bearer ${user.accessToken}` } });
 
   let response: Response;
   try {
     response = await doFetch();
   } catch {
-    throw new Error('Vérification des fichiers impossible (erreur Drive réseau)');
+    throw new Error(`${errorPrefix} (erreur Drive réseau)`);
   }
 
   if (response.status === 429 || response.status >= 500) {
@@ -805,16 +798,30 @@ async function checkOneFileId(id: string): Promise<Pick<FileLinkResult, 'status'
     try {
       response = await doFetch();
     } catch {
-      throw new Error('Vérification des fichiers impossible (erreur Drive réseau)');
+      throw new Error(`${errorPrefix} (erreur Drive réseau)`);
     }
   }
 
   if (response.status === 401) {
     throw new Error("Session expirée : reconnectez-vous puis relancez l'audit.");
   }
+  if (response.status === 429 || response.status >= 500) {
+    throw new Error(`${errorPrefix} (erreur Drive ${response.status})`);
+  }
+
+  return response;
+}
+
+/** Check one Drive file id via files.get (raw fetch — we need the status code). */
+async function checkOneFileId(id: string): Promise<Pick<FileLinkResult, 'status' | 'name'>> {
+  const response = await driveGet(
+    `${DRIVE_API_BASE}/files/${id}?fields=id,trashed,name&supportsAllDrives=true`,
+    'Vérification des fichiers impossible'
+  );
+
   if (response.status === 404) return { status: 'introuvable' };
   if (response.status === 403) return { status: 'inaccessible' };
-  if (response.status === 429 || response.status >= 500) {
+  if (!response.ok) {
     throw new Error(`Vérification des fichiers impossible (erreur Drive ${response.status})`);
   }
 
@@ -866,4 +873,76 @@ export async function checkFileLinks(
   );
 
   return results;
+}
+
+// ==================== Repository file inventory ====================
+
+export interface RepositoryFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: 'facture' | 'recu';
+  folderPath: string;
+}
+
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+
+/**
+ * List every file inside the Factures/ and Recus/ Drive folders (recursively,
+ * including year subfolders). Folder ids come from the app config; a missing
+ * id is reported in missingFolders instead of throwing.
+ */
+export async function listRepositoryFiles(): Promise<{
+  files: RepositoryFile[];
+  missingFolders: ('facture' | 'recu')[];
+}> {
+  const roots: { kind: 'facture' | 'recu'; path: string; id: string | null }[] = [
+    { kind: 'facture', path: 'Factures', id: null },
+    { kind: 'recu', path: 'Recus', id: null },
+  ];
+
+  const files: RepositoryFile[] = [];
+  const missingFolders: ('facture' | 'recu')[] = [];
+  const visited = new Set<string>();
+
+  for (const root of roots) {
+    try {
+      root.id = getConfigValue(root.kind === 'facture' ? 'folderFacturesId' : 'folderRecusId');
+    } catch {
+      missingFolders.push(root.kind);
+    }
+  }
+
+  const listFolder = async (folderId: string, kind: 'facture' | 'recu', folderPath: string) => {
+    if (visited.has(folderId)) return; // guard against Drive loops
+    visited.add(folderId);
+
+    let pageToken: string | undefined;
+    do {
+      const q = `'${folderId}' in parents and trashed=false`;
+      let url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+      if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
+
+      const response = await driveGet(url, 'Inventaire des fichiers impossible');
+      if (!response.ok) {
+        throw new Error(`Inventaire des fichiers impossible (erreur Drive ${response.status})`);
+      }
+      const data = await response.json();
+
+      for (const f of data.files || []) {
+        if (f.mimeType === FOLDER_MIME) {
+          await listFolder(f.id, kind, `${folderPath}/${f.name}`);
+        } else {
+          files.push({ id: f.id, name: f.name, mimeType: f.mimeType, kind, folderPath });
+        }
+      }
+      pageToken = data.nextPageToken;
+    } while (pageToken);
+  };
+
+  for (const root of roots) {
+    if (root.id) await listFolder(root.id, root.kind, root.path);
+  }
+
+  return { files, missingFolders };
 }

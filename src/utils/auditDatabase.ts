@@ -5,7 +5,8 @@
  */
 
 import type { Client, TypePrestation, Prestation, Paiement, Depense } from '@/types';
-import type { FileLinkResult } from '@/services/googleDocs';
+import type { FileLinkResult, RepositoryFile } from '@/services/googleDocs';
+import { extractDriveFileId } from '@/utils/drive';
 import { MON_COMPTE, MODES_ENCAISSEMENT } from '@/constants';
 import { isValidISODate, getTodayISO, formatDateForDisplay } from '@/utils/dateFormatter';
 import { isValidEmail, isValidSIRET } from '@/utils/validators';
@@ -97,7 +98,12 @@ function createCheck(id: string, categorie: string, title: string): CheckBucket 
 /**
  * Run all consistency checks on the database and generate a full audit report detailing each check.
  */
-export function auditDatabaseReport(data: AuditData, options?: { fichiers?: FileLinkResult[] }): AuditReport {
+export interface AuditOptions {
+  fichiers?: FileLinkResult[];
+  inventaire?: { files: RepositoryFile[]; missingFolders: ('facture' | 'recu')[] };
+}
+
+export function auditDatabaseReport(data: AuditData, options?: AuditOptions): AuditReport {
   const { clients, typesPrestations, prestations, paiements, depenses } = data;
   const flatIssues: AuditIssue[] = [];
 
@@ -357,7 +363,7 @@ export function auditDatabaseReport(data: AuditData, options?: { fichiers?: File
   // ============================================
   // Fichiers Drive (factures / reçus) — only when checked
   // ============================================
-  if (options?.fichiers) {
+  if (options?.fichiers || options?.inventaire) {
     const chkFichiers = createCheck(
       'fichiers_liens',
       CATEGORIES.FICHIERS,
@@ -378,7 +384,7 @@ export function auditDatabaseReport(data: AuditData, options?: { fichiers?: File
       'Cohérence des noms de fichiers (référence du paiement)'
     );
 
-    options.fichiers.forEach((result) => {
+    (options.fichiers || []).forEach((result) => {
       if (result.status === 'ok') return;
       const doc = result.kind === 'facture' ? 'la facture' : 'le reçu';
       const label =
@@ -391,7 +397,7 @@ export function auditDatabaseReport(data: AuditData, options?: { fichiers?: File
       );
     });
 
-    options.fichiers.forEach((result) => {
+    (options.fichiers || []).forEach((result) => {
       if (!result.name) return; // non-ok statuses are handled by fichiers_liens
       const expectedPrefix = result.kind === 'facture' ? 'Facture' : 'Recu';
       const article = result.kind === 'facture' ? 'de la facture' : 'du reçu';
@@ -430,7 +436,106 @@ export function auditDatabaseReport(data: AuditData, options?: { fichiers?: File
       }
     });
 
+    let orphelinsBucket: CheckBucket | undefined;
+    if (options?.inventaire) {
+      const chkOrphelins = createCheck(
+        'fichiers_orphelins',
+        CATEGORIES.FICHIERS,
+        'Factures et reçus non rattachés à un paiement'
+      );
+
+      // Match by Drive file id — names/URLs can be edited by hand
+      const linkedIds = new Set<string>();
+      paiements.forEach((p) => {
+        [p.facture, p.recu].forEach((url) => {
+          if (url?.trim()) {
+            const id = extractDriveFileId(url);
+            if (id) linkedIds.add(id);
+          }
+        });
+      });
+      const paiementByRef = new Map(paiements.map((p) => [p.reference, p]));
+
+      options.inventaire.missingFolders.forEach((kind) => {
+        addIssue(
+          chkOrphelins,
+          avertissement(
+            CATEGORIES.FICHIERS,
+            `Dossier ${kind === 'facture' ? 'des factures' : 'des reçus'} absent de la configuration : inventaire impossible`
+          )
+        );
+      });
+
+      options.inventaire.files.forEach((f) => {
+        if (linkedIds.has(f.id)) return;
+        const loc = f.folderPath;
+
+        if (f.mimeType === 'application/vnd.google-apps.document') {
+          addIssue(
+            chkOrphelins,
+            avertissement(
+              CATEGORIES.FICHIERS,
+              `Document temporaire restant dans ${loc} : « ${f.name} » (génération interrompue ?)`
+            )
+          );
+          return;
+        }
+
+        const match = f.name.match(/^(Facture|Recu)_([^_]+)_/i);
+        if (!match) {
+          addIssue(
+            chkOrphelins,
+            avertissement(
+              CATEGORIES.FICHIERS,
+              `Fichier « ${f.name} » dans ${loc} : nom non reconnu, aucun paiement ne le référence`
+            )
+          );
+          return;
+        }
+
+        const refInName = match[2];
+        const isFacture = match[1].toLowerCase() === 'facture';
+        const label = isFacture ? 'Facture' : 'Reçu';
+        const rattache = isFacture ? 'non rattachée' : 'non rattaché';
+        const paiement = paiementByRef.get(refInName);
+
+        if (paiement) {
+          const linkedUrl = isFacture ? paiement.facture : paiement.recu;
+          if (!linkedUrl?.trim()) {
+            addIssue(
+              chkOrphelins,
+              avertissement(
+                CATEGORIES.FICHIERS,
+                `${label} « ${f.name} » (${loc}) ${rattache} : le paiement ${refInName} n'a pas de lien vers ${isFacture ? 'la facture' : 'le reçu'}`
+              )
+            );
+          } else {
+            addIssue(
+              chkOrphelins,
+              avertissement(
+                CATEGORIES.FICHIERS,
+                `${label} « ${f.name} » (${loc}) ${rattache} : le paiement ${refInName} pointe vers un autre fichier`
+              )
+            );
+          }
+        } else {
+          addIssue(
+            chkOrphelins,
+            avertissement(
+              CATEGORIES.FICHIERS,
+              isFacture
+                ? `Facture « ${f.name} » (${loc}) : le paiement ${refInName} n'existe plus dans la base (paiement supprimé après émission de la facture ?)`
+                : `Reçu « ${f.name} » (${loc}) : le paiement ${refInName} n'existe plus dans la base`
+            )
+          );
+        }
+      });
+
+      orphelinsBucket = chkOrphelins;
+    }
+
     allBuckets.push(chkFichiers, chkFichiersNoms);
+    if (orphelinsBucket) allBuckets.push(orphelinsBucket);
     categoryOrder.push(CATEGORIES.FICHIERS);
   }
 

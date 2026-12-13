@@ -637,6 +637,55 @@ describe('googleSheets service', () => {
         'Paiement 2603150001 (Dupont SARL): la facture « Facture_2603050001_Martin & Co.pdf » porte la référence 2603050001',
       ])
     })
+
+    it('warns about repository files not linked from any paiement', async () => {
+      server.use(
+        sheetsGetHandler({
+          Paiement: () =>
+            HttpResponse.json(
+              sheetsValuesResponse(
+                mockSheetsRows.paiements.headers,
+                [
+                  ['2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                ]
+              )
+            ),
+        })
+      )
+      server.use(
+        http.get(`${DRIVE_BASE}/files/:id`, ({ params }) =>
+          HttpResponse.json({
+            id: params.id,
+            trashed: false,
+            name: 'Facture_2603050001_Martin & Co.pdf',
+          })
+        ),
+        http.get(`${DRIVE_BASE}/files`, ({ request }) => {
+          const q = new URL(request.url).searchParams.get('q') || ''
+          if (q.includes("'mock-folder-factures-id' in parents")) {
+            return HttpResponse.json({
+              files: [
+                // The linked file → not reported
+                { id: 'facture-id-01', name: 'Facture_2603050001_Martin & Co.pdf', mimeType: 'application/pdf' },
+                // An orphan referencing a deleted paiement
+                { id: 'facture-old-01', name: 'Facture_9999999999_Old.pdf', mimeType: 'application/pdf' },
+              ],
+            })
+          }
+          return HttpResponse.json({ files: [] })
+        })
+      )
+
+      const report = await runDatabaseAudit({ verifierFichiers: true })
+
+      const orphelins = report.categories
+        .find((c) => c.categorie === 'Fichiers')
+        ?.checks.find((c) => c.id === 'fichiers_orphelins')
+      expect(orphelins?.status).toBe('avertissement')
+      expect(orphelins?.issues.map((i) => i.message)).toEqual([
+        "Facture « Facture_9999999999_Old.pdf » (Factures) : le paiement 9999999999 n'existe plus dans la base (paiement supprimé après émission de la facture ?)",
+      ])
+    })
   })
 
   // ==================== Auth guard ====================

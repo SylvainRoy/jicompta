@@ -417,6 +417,88 @@ describe('auditDatabase', () => {
       ]);
       expect(skipped.status).toBe('succes');
     });
+
+    it('warns about repository files not linked from any paiement (fichiers_orphelins)', () => {
+      const file = (name: string, mimeType = 'application/pdf', id = name) => ({
+        id, name, mimeType, kind: 'facture' as const, folderPath: 'Factures/2026',
+      });
+      const orphelins = (
+        inventaire: { files: ReturnType<typeof file>[]; missingFolders: ('facture' | 'recu')[] },
+        data = baseData()
+      ) =>
+        auditDatabaseReport(data, { fichiers: [], inventaire }).categories
+          .find((c) => c.categorie === 'Fichiers')!
+          .checks.find((c) => c.id === 'fichiers_orphelins')!;
+
+      // a) leftover temp Google Doc
+      const doc = orphelins({
+        files: [file('Modèle de Facture (copie)', 'application/vnd.google-apps.document')],
+        missingFolders: [],
+      });
+      expect(doc.issues.map((i) => i.message)).toEqual([
+        'Document temporaire restant dans Factures/2026 : « Modèle de Facture (copie) » (génération interrompue ?)',
+      ]);
+      expect(doc.issues[0].severity).toBe('avertissement');
+
+      // b) unrecognized name
+      const weird = orphelins({ files: [file('brouillon.pdf')], missingFolders: [] });
+      expect(weird.issues.map((i) => i.message)).toEqual([
+        'Fichier « brouillon.pdf » dans Factures/2026 : nom non reconnu, aucun paiement ne le référence',
+      ]);
+
+      // c) reference matches a paiement, column empty → no link message
+      const noLink = orphelins({ files: [file('Facture_2601100001_Alice.pdf')], missingFolders: [] });
+      expect(noLink.issues.map((i) => i.message)).toEqual([
+        "Facture « Facture_2601100001_Alice.pdf » (Factures/2026) non rattachée : le paiement 2601100001 n'a pas de lien vers la facture",
+      ]);
+
+      // c-bis) column points at ANOTHER file
+      const dataOther = baseData();
+      dataOther.paiements[0].facture = 'https://drive.google.com/file/d/other-file-id/view';
+      const other = orphelins(
+        { files: [file('Facture_2601100001_Alice.pdf', 'application/pdf', 'file-orphan-001')], missingFolders: [] },
+        dataOther
+      );
+      expect(other.issues.map((i) => i.message)).toEqual([
+        'Facture « Facture_2601100001_Alice.pdf » (Factures/2026) non rattachée : le paiement 2601100001 pointe vers un autre fichier',
+      ]);
+
+      // d) reference matches no paiement (Facture vs Reçu wording)
+      const gone = orphelins({ files: [file('Facture_9999999999_Alice.pdf')], missingFolders: [] });
+      expect(gone.issues.map((i) => i.message)).toEqual([
+        "Facture « Facture_9999999999_Alice.pdf » (Factures/2026) : le paiement 9999999999 n'existe plus dans la base (paiement supprimé après émission de la facture ?)",
+      ]);
+      const goneRecu = orphelins({
+        files: [{ ...file('Recu_9999999999_Alice.pdf'), kind: 'recu' as const, folderPath: 'Recus/2026' }],
+        missingFolders: [],
+      });
+      expect(goneRecu.issues.map((i) => i.message)).toEqual([
+        "Reçu « Recu_9999999999_Alice.pdf » (Recus/2026) : le paiement 9999999999 n'existe plus dans la base",
+      ]);
+
+      // missingFolders message
+      const missing = orphelins({ files: [], missingFolders: ['recu'] });
+      expect(missing.issues.map((i) => i.message)).toEqual([
+        'Dossier des reçus absent de la configuration : inventaire impossible',
+      ]);
+
+      // A file linked via a hand-made open?id= URL is NOT reported
+      const dataLinked = baseData();
+      dataLinked.paiements[0].facture = 'https://drive.google.com/open?id=file-linked-01';
+      const linked = orphelins(
+        { files: [file('Facture_2601100001_Alice.pdf', 'application/pdf', 'file-linked-01')], missingFolders: [] },
+        dataLinked
+      );
+      expect(linked.status).toBe('succes');
+      expect(linked.issues).toEqual([]);
+
+      // totalChecks: 20 + liens + noms + orphelins
+      const report = auditDatabaseReport(baseData(), {
+        fichiers: [],
+        inventaire: { files: [], missingFolders: [] },
+      });
+      expect(report.totalChecks).toBe(23);
+    });
   });
 });
 

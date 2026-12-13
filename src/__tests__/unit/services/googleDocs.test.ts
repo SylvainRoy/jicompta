@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockClients, mockPrestations, mockPaiements } from '../../mocks/data'
 import { formatCurrency } from '@/utils/currencyFormatter'
-import { generateFacture, generateRecu, generateTaxReport, extractDriveFileId, checkFileLinks } from '@/services/googleDocs'
+import { generateFacture, generateRecu, generateTaxReport, extractDriveFileId, checkFileLinks, listRepositoryFiles } from '@/services/googleDocs'
 
 const DOCS_BASE = 'https://docs.googleapis.com/v1'
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
@@ -387,5 +387,146 @@ describe('checkFileLinks', () => {
     expect(results).toHaveLength(12)
     expect(maxInFlight).toBeLessThanOrEqual(5)
     expect(maxInFlight).toBeGreaterThan(1)
+  })
+})
+
+describe('listRepositoryFiles', () => {
+  beforeEach(() => {
+    seedAuthAndConfig()
+  })
+
+  const FOLDER_MIME = 'application/vnd.google-apps.folder'
+
+  function filesHandler(
+    folders: Record<string, { files: { id: string; name: string; mimeType: string }[]; nextPageToken?: string }>
+  ) {
+    const requests: { q: string | null; pageToken: string | null }[] = []
+    server.use(
+      http.get(`${DRIVE_BASE}/files`, ({ request }) => {
+        const url = new URL(request.url)
+        const q = url.searchParams.get('q') || ''
+        requests.push({ q, pageToken: url.searchParams.get('pageToken') })
+        const folderId = q.match(/'([^']+)' in parents/)?.[1] || ''
+        const page = folders[folderId] || { files: [] }
+        return HttpResponse.json({ files: page.files, nextPageToken: page.nextPageToken })
+      })
+    )
+    return requests
+  }
+
+  it('lists files recursively with their folder paths, skipping subfolders', async () => {
+    const requests = filesHandler({
+      'mock-folder-factures-id': {
+        files: [
+          { id: 'f1', name: 'Facture_2601010001_X.pdf', mimeType: 'application/pdf' },
+          { id: 'year-folder', name: '2026', mimeType: FOLDER_MIME },
+        ],
+      },
+      'year-folder': {
+        files: [{ id: 'f2', name: 'Facture_2601020001_Y.pdf', mimeType: 'application/pdf' }],
+      },
+      'mock-folder-recus-id': {
+        files: [{ id: 'r1', name: 'Recu_2601010001_X.pdf', mimeType: 'application/pdf' }],
+      },
+    })
+
+    const { files, missingFolders } = await listRepositoryFiles()
+
+    expect(missingFolders).toEqual([])
+    expect(files).toEqual([
+      { id: 'f1', name: 'Facture_2601010001_X.pdf', mimeType: 'application/pdf', kind: 'facture', folderPath: 'Factures' },
+      { id: 'f2', name: 'Facture_2601020001_Y.pdf', mimeType: 'application/pdf', kind: 'facture', folderPath: 'Factures/2026' },
+      { id: 'r1', name: 'Recu_2601010001_X.pdf', mimeType: 'application/pdf', kind: 'recu', folderPath: 'Recus' },
+    ])
+    // Folders are not returned as files and every query excludes the trash
+    expect(files.find((f) => f.mimeType === FOLDER_MIME)).toBeUndefined()
+    expect(requests.every((r) => r.q?.includes('trashed=false'))).toBe(true)
+  })
+
+  it('follows nextPageToken paging', async () => {
+    let recusCalls = 0
+    server.use(
+      http.get(`${DRIVE_BASE}/files`, ({ request }) => {
+        const url = new URL(request.url)
+        const q = url.searchParams.get('q') || ''
+        const folderId = q.match(/'([^']+)' in parents/)?.[1] || ''
+        if (folderId === 'mock-folder-recus-id') {
+          recusCalls++
+          if (!url.searchParams.get('pageToken')) {
+            return HttpResponse.json({ files: [], nextPageToken: 'page2' })
+          }
+          return HttpResponse.json({
+            files: [{ id: 'r2', name: 'Recu_X.pdf', mimeType: 'application/pdf' }],
+          })
+        }
+        return HttpResponse.json({ files: [] })
+      })
+    )
+
+    const { files } = await listRepositoryFiles()
+    expect(recusCalls).toBe(2)
+    expect(files).toHaveLength(1)
+    expect(files[0].id).toBe('r2')
+  })
+
+  it('reports a missing folder id in missingFolders', async () => {
+    localStorage.setItem(
+      'jicompta_config',
+      JSON.stringify({ ...mockConfig, folderRecusId: undefined })
+    )
+    filesHandler({ 'mock-folder-factures-id': { files: [] } })
+
+    const { missingFolders } = await listRepositoryFiles()
+    expect(missingFolders).toEqual(['recu'])
+  })
+
+  it('throws the session-expired message on 401', async () => {
+    server.use(
+      http.get(`${DRIVE_BASE}/files`, () =>
+        HttpResponse.json({ error: 'unauthorized' }, { status: 401 })
+      )
+    )
+    await expect(listRepositoryFiles()).rejects.toThrow('Session expirée')
+  })
+
+  it('throws after two consecutive 500s', async () => {
+    server.use(
+      http.get(`${DRIVE_BASE}/files`, () =>
+        HttpResponse.json({ error: 'boom' }, { status: 500 })
+      )
+    )
+    await expect(listRepositoryFiles()).rejects.toThrow(
+      'Inventaire des fichiers impossible (erreur Drive 500)'
+    )
+  }, 10000)
+
+  it('throws on 403 instead of treating the folder as empty', async () => {
+    server.use(
+      http.get(`${DRIVE_BASE}/files`, () =>
+        HttpResponse.json({ error: 'forbidden' }, { status: 403 })
+      )
+    )
+    await expect(listRepositoryFiles()).rejects.toThrow(
+      'Inventaire des fichiers impossible (erreur Drive 403)'
+    )
+  })
+
+  it('does not loop forever on folder cycles', async () => {
+    filesHandler({
+      'mock-folder-factures-id': {
+        files: [{ id: 'folder-b', name: 'B', mimeType: FOLDER_MIME }],
+      },
+      'folder-b': {
+        files: [
+          { id: 'mock-folder-factures-id', name: 'A', mimeType: FOLDER_MIME },
+          { id: 'f1', name: 'Facture_X.pdf', mimeType: 'application/pdf' },
+        ],
+      },
+      'mock-folder-recus-id': { files: [] },
+    })
+
+    const { files } = await listRepositoryFiles()
+    expect(files).toHaveLength(1)
+    expect(files[0].folderPath).toBe('Factures/B')
   })
 })
