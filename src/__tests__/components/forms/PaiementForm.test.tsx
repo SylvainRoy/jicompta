@@ -350,3 +350,31 @@ describe('PaiementForm', () => {
     expect(screen.queryByText('Sélectionnez un client')).not.toBeInTheDocument()
   })
 })
+describe('alphabetical client dropdown sorting', () => {
+  it('sorts client options alphabetically (accents/case-insensitive) after the placeholder', () => {
+    const prestations: Prestation[] = [
+      { date: '2026-03-01', nom_client: 'Martin & Co', type_prestation: 'Conseil', montant: 300, _rowNumber: 1, associatif: false },
+      { date: '2026-03-02', nom_client: 'Élodie Petit', type_prestation: 'Conseil', montant: 200, _rowNumber: 2, associatif: false },
+      { date: '2026-03-03', nom_client: 'bernard SAS', type_prestation: 'Conseil', montant: 100, _rowNumber: 3, associatif: false },
+    ]
+    const originalOrder = prestations.map((p) => p.nom_client)
+    render(
+      <PaiementForm
+        prestations={prestations}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onCancel={vi.fn()}
+      />
+    )
+
+    const select = screen.getByLabelText(/Client/)
+    const options = within(select).getAllByRole('option').map((o) => o.textContent)
+    expect(options[0]).toBe('Sélectionner un client')
+    expect(options.slice(1)).toEqual([
+      'bernard SAS (1 prestation non payée)',
+      'Élodie Petit (1 prestation non payée)',
+      'Martin & Co (1 prestation non payée)',
+    ])
+
+    expect(prestations.map((p) => p.nom_client)).toEqual(originalOrder)
+  })
+})

@@ -10,6 +10,7 @@ import Button from '@/components/common/Button';
 import { isRequired } from '@/utils/validators';
 import { formatDateForInput } from '@/utils/dateFormatter';
 import { formatCurrency } from '@/utils/currencyFormatter';
+import { compareNames } from '@/utils/search';
 
 interface PaiementFormProps {
   paiement?: Paiement;
@@ -154,7 +155,10 @@ export default function PaiementForm({
     }
   };
 
-  const availableClients = Object.keys(unpaidPrestationsByClient);
+  const availableClients = useMemo(
+    () => Object.keys(unpaidPrestationsByClient).sort(compareNames),
+    [unpaidPrestationsByClient]
+  );
 
   if (!paiement && availableClients.length === 0) {
     return (

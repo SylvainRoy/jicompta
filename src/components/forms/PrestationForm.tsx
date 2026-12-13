@@ -3,12 +3,13 @@
  * Used for creating and editing prestations (services)
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import type { Prestation, PrestationFormData, Client, TypePrestation } from '@/types';
 import Input from '@/components/common/Input';
 import Button from '@/components/common/Button';
 import { isRequired } from '@/utils/validators';
 import { formatDateForInput } from '@/utils/dateFormatter';
+import { compareNames } from '@/utils/search';
 
 interface PrestationFormProps {
   prestation?: Prestation;
@@ -38,6 +39,15 @@ export default function PrestationForm({
 
   const [errors, setErrors] = useState<Partial<PrestationFormData>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const sortedClients = useMemo(
+    () => [...clients].sort((a, b) => compareNames(a.nom, b.nom)),
+    [clients]
+  );
+  const sortedTypes = useMemo(
+    () => [...typesPrestations].sort((a, b) => compareNames(a.nom, b.nom)),
+    [typesPrestations]
+  );
 
   // Auto-fill montant when type_prestation changes
   useEffect(() => {
@@ -136,7 +146,7 @@ export default function PrestationForm({
           } ${isSubmitting ? 'bg-gray-100 cursor-not-allowed' : 'bg-white'}`}
         >
           <option value="">Sélectionner un client</option>
-          {clients.map((client) => (
+          {sortedClients.map((client) => (
             <option key={client.nom} value={client.nom}>
               {client.nom}
             </option>
@@ -162,7 +172,7 @@ export default function PrestationForm({
           } ${isSubmitting ? 'bg-gray-100 cursor-not-allowed' : 'bg-white'}`}
         >
           <option value="">Sélectionner un type</option>
-          {typesPrestations.map((type) => (
+          {sortedTypes.map((type) => (
             <option key={type.nom} value={type.nom}>
               {type.nom}
             </option>

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import PrestationForm from '@/components/forms/PrestationForm'
 import type { Prestation, Client, TypePrestation } from '@/types'
@@ -286,5 +286,38 @@ describe('PrestationForm', () => {
 
     const checkbox = screen.getByLabelText(/Prestation associative/i) as HTMLInputElement
     expect(checkbox.disabled).toBe(true)
+  })
+})
+describe('alphabetical dropdown sorting', () => {
+  it('sorts client options alphabetically (accents/case-insensitive) after the placeholder', () => {
+    const clients: Client[] = [
+      { nom: 'Martin & Co', email: 'm@test.fr', _rowNumber: 0 },
+      { nom: 'Élodie Petit', email: 'e@test.fr', _rowNumber: 1 },
+      { nom: 'bernard SAS', email: 'b@test.fr', _rowNumber: 2 },
+    ]
+    const originalOrder = clients.map((c) => c.nom)
+    renderForm({ clients })
+
+    const clientSelect = screen.getByLabelText(/Client/i)
+    const options = within(clientSelect).getAllByRole('option').map((o) => o.textContent)
+    expect(options).toEqual(['Sélectionner un client', 'bernard SAS', 'Élodie Petit', 'Martin & Co'])
+
+    expect(clients.map((c) => c.nom)).toEqual(originalOrder)
+  })
+
+  it('sorts type options alphabetically after the placeholder', () => {
+    const typesPrestations: TypePrestation[] = [
+      { nom: 'Médiation', montant_suggere: 100, _rowNumber: 0 },
+      { nom: 'atelier', montant_suggere: 80, _rowNumber: 1 },
+      { nom: 'Évaluation', montant_suggere: 150, _rowNumber: 2 },
+    ]
+    const originalOrder = typesPrestations.map((t) => t.nom)
+    renderForm({ typesPrestations })
+
+    const typeSelect = screen.getByLabelText(/Type de prestation/i)
+    const options = within(typeSelect).getAllByRole('option').map((o) => o.textContent)
+    expect(options).toEqual(['Sélectionner un type', 'atelier', 'Évaluation', 'Médiation'])
+
+    expect(typesPrestations.map((t) => t.nom)).toEqual(originalOrder)
   })
 })
