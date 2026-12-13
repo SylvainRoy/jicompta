@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import TypePrestationForm from '@/components/forms/TypePrestationForm'
 
@@ -37,7 +37,7 @@ describe('TypePrestationForm', () => {
   }
 
   it('renders empty form with "Ajouter" button in create mode', () => {
-    render(<TypePrestationForm {...defaultProps} />)
+    render(<TypePrestationForm existingNames={[]} {...defaultProps} />)
 
     expect(getNomInput()).toHaveValue('')
     expect(getMontantInput()).toHaveValue(null)
@@ -47,6 +47,7 @@ describe('TypePrestationForm', () => {
   it('pre-fills form and shows "Modifier" button in edit mode', () => {
     render(
       <TypePrestationForm
+        existingNames={[]}
         {...defaultProps}
         typePrestation={{ nom: 'Cours collectif', montant_suggere: 35.5 }}
       />
@@ -59,7 +60,7 @@ describe('TypePrestationForm', () => {
 
   it('shows error when nom is empty on submit', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
-    render(<TypePrestationForm onSubmit={onSubmit} onCancel={vi.fn()} />)
+    render(<TypePrestationForm existingNames={[]} onSubmit={onSubmit} onCancel={vi.fn()} />)
 
     const user = userEvent.setup()
     await user.type(getMontantInput(), '50')
@@ -71,7 +72,7 @@ describe('TypePrestationForm', () => {
 
   it('shows error when montant_suggere is empty on submit', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
-    render(<TypePrestationForm onSubmit={onSubmit} onCancel={vi.fn()} />)
+    render(<TypePrestationForm existingNames={[]} onSubmit={onSubmit} onCancel={vi.fn()} />)
 
     const user = userEvent.setup()
     await user.type(getNomInput(), 'Cours')
@@ -83,7 +84,7 @@ describe('TypePrestationForm', () => {
 
   it('shows error for invalid amount (0 or negative)', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
-    render(<TypePrestationForm onSubmit={onSubmit} onCancel={vi.fn()} />)
+    render(<TypePrestationForm existingNames={[]} onSubmit={onSubmit} onCancel={vi.fn()} />)
 
     const user = userEvent.setup()
     await user.type(getNomInput(), 'Cours')
@@ -97,7 +98,7 @@ describe('TypePrestationForm', () => {
   it('calls onSubmit with correct data (nom trimmed, montant as number)', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined)
     const user = userEvent.setup()
-    render(<TypePrestationForm onSubmit={onSubmit} onCancel={vi.fn()} />)
+    render(<TypePrestationForm existingNames={[]} onSubmit={onSubmit} onCancel={vi.fn()} />)
 
     await user.type(getNomInput(), '  Cours individuel  ')
     await user.type(getMontantInput(), '42.50')
@@ -112,7 +113,7 @@ describe('TypePrestationForm', () => {
   it('calls onCancel when cancel button is clicked', async () => {
     const onCancel = vi.fn()
     const user = userEvent.setup()
-    render(<TypePrestationForm onSubmit={vi.fn()} onCancel={onCancel} />)
+    render(<TypePrestationForm existingNames={[]} onSubmit={vi.fn()} onCancel={onCancel} />)
 
     await user.click(screen.getByRole('button', { name: 'Annuler' }))
 
@@ -121,7 +122,7 @@ describe('TypePrestationForm', () => {
 
   it('clears field error when user types in the errored field', async () => {
     const user = userEvent.setup()
-    render(<TypePrestationForm {...defaultProps} />)
+    render(<TypePrestationForm existingNames={[]} {...defaultProps} />)
 
     // Submit empty form to trigger both errors
     submitForm()
@@ -135,4 +136,34 @@ describe('TypePrestationForm', () => {
     expect(screen.queryByText('Le nom est obligatoire')).not.toBeInTheDocument()
     expect(screen.getByText('Le montant suggéré est obligatoire')).toBeInTheDocument()
   })
+
+  describe('nom uniqueness', () => {
+    it('rejects a duplicate type name ignoring accents and case', async () => {
+      render(<TypePrestationForm existingNames={['Médiation']} {...defaultProps} />)
+
+      fireEvent.change(getNomInput(), { target: { value: 'mediation' } })
+      fireEvent.change(getMontantInput(), { target: { value: '80' } })
+      submitForm()
+
+      expect(await screen.findByText('Un type de prestation portant ce nom existe déjà')).toBeInTheDocument()
+      expect(defaultProps.onSubmit).not.toHaveBeenCalled()
+    })
+
+    it('editing a type keeping its own name submits normally', async () => {
+      render(
+        <TypePrestationForm
+          existingNames={['Atelier']}
+          typePrestation={{ nom: 'Médiation', montant_suggere: 80 }}
+          {...defaultProps}
+        />
+      )
+
+      submitForm()
+
+      await waitFor(() =>
+        expect(defaultProps.onSubmit).toHaveBeenCalledWith({ nom: 'Médiation', montant_suggere: 80 })
+      )
+    })
+  })
 })
+

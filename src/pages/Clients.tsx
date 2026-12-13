@@ -4,6 +4,7 @@
 
 import { useState, useMemo } from 'react';
 import { useData } from '@/contexts/DataContext';
+import { useNotification } from '@/contexts/NotificationContext';
 import type { Client } from '@/types';
 import Button from '@/components/common/Button';
 import Modal, { ConfirmModal } from '@/components/common/Modal';
@@ -16,13 +17,16 @@ import ActionMenu from '@/components/common/ActionMenu';
 import { matchesSearch, compareNames } from '@/utils/search';
 
 export default function Clients() {
-  const { clients, isLoading, addClient, updateClient, deleteClient } = useData();
+  const { clients, prestations, paiements, depenses, isLoading, addClient, updateClient, deleteClient } = useData();
+  const { error: notifyError } = useNotification();
 
   // UI State
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editingClient, setEditingClient] = useState<{ client: Client; index: number } | null>(null);
-  const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [editingClient, setEditingClient] = useState<Client | null>(null);
+  const [pendingRename, setPendingRename] = useState<{ client: Client; index: number; oldName: string } | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [deletingClient, setDeletingClient] = useState<Client | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Filtered clients based on search
@@ -45,20 +49,63 @@ export default function Clients() {
 
   const handleEdit = async (client: Client) => {
     if (editingClient) {
-      await updateClient(editingClient.index, client);
+      const actualIndex = clients.findIndex(
+        (c) => c._rowNumber === editingClient._rowNumber
+      );
+      if (actualIndex === -1) {
+        notifyError('Client introuvable. Veuillez rafraîchir les données.');
+        setEditingClient(null);
+        return;
+      }
+      if (clients[actualIndex].nom !== client.nom) {
+        setPendingRename({ client, index: actualIndex, oldName: clients[actualIndex].nom });
+        return;
+      }
+      await updateClient(actualIndex, client);
       setEditingClient(null);
     }
   };
 
+  const handleConfirmRename = async () => {
+    if (pendingRename && !isRenaming) {
+      setIsRenaming(true);
+      try {
+        await updateClient(pendingRename.index, pendingRename.client);
+        setEditingClient(null);
+      } catch {
+        // Error is handled in DataContext; the edit form stays open
+      } finally {
+        setPendingRename(null);
+        setIsRenaming(false);
+      }
+    }
+  };
+
+  const renameCounts = pendingRename
+    ? {
+        prestations: prestations.filter((p) => String(p.nom_client).trim() === pendingRename.oldName.trim()).length,
+        paiements: paiements.filter((p) => String(p.client).trim() === pendingRename.oldName.trim()).length,
+        depenses: depenses.filter((d) => String(d.compte).trim() === pendingRename.oldName.trim()).length,
+      }
+    : null;
+
   const handleDelete = async () => {
-    if (deletingIndex !== null && !isDeleting) {
+    if (deletingClient !== null && !isDeleting) {
       setIsDeleting(true);
       try {
-        await deleteClient(deletingIndex);
-        setDeletingIndex(null);
+        const actualIndex = clients.findIndex(
+          (c) => c._rowNumber === deletingClient._rowNumber
+        );
+        if (actualIndex === -1) {
+          notifyError('Client introuvable. Veuillez rafraîchir les données.');
+          setDeletingClient(null);
+          return;
+        }
+        await deleteClient(actualIndex);
+        setDeletingClient(null);
       } catch (error) {
         // Error is handled in DataContext
-        setDeletingIndex(null);
+        setDeletingClient(null);
       } finally {
         setIsDeleting(false);
       }
@@ -129,8 +176,8 @@ export default function Clients() {
                 <ClientCard
                   key={actualIndex}
                   client={client}
-                  onEdit={() => setEditingClient({ client, index: actualIndex })}
-                  onDelete={() => setDeletingIndex(actualIndex)}
+                  onEdit={() => setEditingClient(client)}
+                  onDelete={() => setDeletingClient(client)}
                 />
               );
             })}
@@ -196,7 +243,7 @@ export default function Clients() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                     </svg>
                                   ),
-                                  onClick: () => setEditingClient({ client, index: actualIndex }),
+                                  onClick: () => setEditingClient(client),
                                 },
                                 {
                                   label: 'Supprimer',
@@ -206,7 +253,7 @@ export default function Clients() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                     </svg>
                                   ),
-                                  onClick: () => setDeletingIndex(actualIndex),
+                                  onClick: () => setDeletingClient(client),
                                 },
                               ]}
                             />
@@ -237,7 +284,11 @@ export default function Clients() {
         title="Ajouter un client"
         size="md"
       >
-        <ClientForm onSubmit={handleAdd} onCancel={() => setIsAddModalOpen(false)} />
+        <ClientForm
+          existingNames={clients.map((c) => c.nom)}
+          onSubmit={handleAdd}
+          onCancel={() => setIsAddModalOpen(false)}
+        />
       </Modal>
 
       {/* Edit Modal */}
@@ -249,21 +300,41 @@ export default function Clients() {
           size="md"
         >
           <ClientForm
-            client={editingClient.client}
+            client={editingClient}
+            existingNames={clients
+              .filter((c) => c._rowNumber !== editingClient._rowNumber)
+              .map((c) => c.nom)}
             onSubmit={handleEdit}
             onCancel={() => setEditingClient(null)}
           />
         </Modal>
       )}
 
+      {/* Rename Confirmation */}
+      <ConfirmModal
+        isOpen={pendingRename !== null}
+        onClose={() => !isRenaming && setPendingRename(null)}
+        onConfirm={handleConfirmRename}
+        isLoading={isRenaming}
+        title="Renommer le client"
+        message={
+          pendingRename && renameCounts
+            ? `Renommer « ${pendingRename.oldName} » en « ${pendingRename.client.nom} » mettra à jour ${renameCounts.prestations} prestation(s), ${renameCounts.paiements} paiement(s) et ${renameCounts.depenses} dépense(s). Les factures et reçus déjà générés conserveront l'ancien nom.`
+            : ''
+        }
+        confirmText="Renommer"
+        cancelText="Annuler"
+        variant="primary"
+      />
+
       {/* Delete Confirmation */}
       <ConfirmModal
-        isOpen={deletingIndex !== null}
-        onClose={() => !isDeleting && setDeletingIndex(null)}
+        isOpen={deletingClient !== null}
+        onClose={() => !isDeleting && setDeletingClient(null)}
         onConfirm={handleDelete}
         title="Supprimer le client"
         message={`Êtes-vous sûr de vouloir supprimer le client "${
-          deletingIndex !== null ? clients[deletingIndex]?.nom : ''
+          deletingClient?.nom ?? ''
         }" ? Cette action est irréversible.`}
         confirmText="Supprimer"
         cancelText="Annuler"

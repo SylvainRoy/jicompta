@@ -8,7 +8,7 @@ import type { Client, TypePrestation, Prestation, Paiement, Depense, Compte } fr
 import * as sheetsService from '@/services/googleSheets';
 import * as docsService from '@/services/googleDocs';
 import * as setupService from '@/services/googleSetup';
-import { generatePaiementID } from '@/utils/validators';
+import { generatePaiementID, isNameTaken } from '@/utils/validators';
 import { MON_COMPTE } from '@/constants';
 import { useAuth } from './AuthContext';
 import { useConfig } from './ConfigContext';
@@ -260,6 +260,12 @@ export function DataProvider({ children }: DataProviderProps) {
 
   const addClient = useCallback(async (client: Client) => {
     try {
+      if (isNameTaken(client.nom, [MON_COMPTE])) {
+        throw new Error('Ce nom est réservé.');
+      }
+      if (isNameTaken(client.nom, state.clients.map((c) => c.nom))) {
+        throw new Error('Un client portant ce nom existe déjà.');
+      }
       await sheetsService.addClient(client);
       await refreshClients();
       notifySuccess('Client ajouté avec succès');
@@ -270,14 +276,29 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [refreshClients, notifyError, notifySuccess, auditAfterChange]);
+  }, [state.clients, refreshClients, notifyError, notifySuccess, auditAfterChange]);
 
   const updateClient = useCallback(async (index: number, client: Client) => {
     try {
-      const actualRowNumber = state.clients[index]?._rowNumber;
+      const existing = state.clients[index];
+      const actualRowNumber = existing?._rowNumber;
       if (actualRowNumber === undefined) {
         throw new Error('Client missing _rowNumber metadata');
       }
+
+      if (existing.nom !== client.nom) {
+        if (isNameTaken(client.nom, [MON_COMPTE])) {
+          throw new Error('Ce nom est réservé.');
+        }
+        if (isNameTaken(client.nom, state.clients.filter((c) => c._rowNumber !== existing._rowNumber).map((c) => c.nom))) {
+          throw new Error('Un client portant ce nom existe déjà.');
+        }
+        const counts = await sheetsService.renameClient(actualRowNumber, client, existing.nom);
+        await refreshAll();
+        notifySuccess(`Client renommé : ${counts.prestations} prestation(s), ${counts.paiements} paiement(s), ${counts.depenses} dépense(s) mis à jour`);
+        return;
+      }
+
       await sheetsService.updateClient(actualRowNumber, client);
       await refreshClients();
       notifySuccess('Client modifié avec succès');
@@ -288,7 +309,7 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.clients, refreshClients, notifyError, notifySuccess, auditAfterChange]);
+  }, [state.clients, refreshClients, refreshAll, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteClient = useCallback(async (index: number) => {
     try {
@@ -353,6 +374,9 @@ export function DataProvider({ children }: DataProviderProps) {
 
   const addTypePrestation = useCallback(async (type: TypePrestation) => {
     try {
+      if (isNameTaken(type.nom, state.typesPrestations.map((t) => t.nom))) {
+        throw new Error('Un type de prestation portant ce nom existe déjà.');
+      }
       await sheetsService.addTypePrestation(type);
       await refreshTypesPrestations();
       notifySuccess('Type de prestation ajouté avec succès');
@@ -363,14 +387,26 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const updateTypePrestation = useCallback(async (index: number, type: TypePrestation) => {
     try {
-      const actualRowNumber = state.typesPrestations[index]?._rowNumber;
+      const existing = state.typesPrestations[index];
+      const actualRowNumber = existing?._rowNumber;
       if (actualRowNumber === undefined) {
         throw new Error('TypePrestation missing _rowNumber metadata');
       }
+
+      if (existing.nom !== type.nom) {
+        if (isNameTaken(type.nom, state.typesPrestations.filter((t) => t._rowNumber !== existing._rowNumber).map((t) => t.nom))) {
+          throw new Error('Un type de prestation portant ce nom existe déjà.');
+        }
+        const counts = await sheetsService.renameTypePrestation(actualRowNumber, type, existing.nom);
+        await refreshAll();
+        notifySuccess(`Type de prestation renommé : ${counts.prestations} prestation(s) mise(s) à jour`);
+        return;
+      }
+
       await sheetsService.updateTypePrestation(actualRowNumber, type);
       await refreshTypesPrestations();
       notifySuccess('Type de prestation modifié avec succès');
@@ -381,7 +417,7 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [state.typesPrestations, refreshTypesPrestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteTypePrestation = useCallback(async (index: number) => {
     try {

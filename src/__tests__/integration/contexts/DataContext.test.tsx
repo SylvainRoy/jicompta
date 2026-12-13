@@ -131,9 +131,11 @@ function setupDefaultMocks() {
 
   mockSheets.addClient.mockResolvedValue(undefined)
   mockSheets.updateClient.mockResolvedValue(undefined)
+  mockSheets.renameClient.mockResolvedValue({ prestations: 2, paiements: 1, depenses: 0 })
   mockSheets.deleteClient.mockResolvedValue(undefined)
   mockSheets.addTypePrestation.mockResolvedValue(undefined)
   mockSheets.updateTypePrestation.mockResolvedValue(undefined)
+  mockSheets.renameTypePrestation.mockResolvedValue({ prestations: 3 })
   mockSheets.deleteTypePrestation.mockResolvedValue(undefined)
   mockSheets.addPrestation.mockResolvedValue(undefined)
   mockSheets.updatePrestation.mockResolvedValue(undefined)
@@ -241,6 +243,62 @@ describe('DataContext', () => {
       // mockClients[1]._rowNumber = 1
       expect(mockSheets.updateClient).toHaveBeenCalledWith(1, updated)
       expect(mockNotifySuccess).toHaveBeenCalledWith('Client modifié avec succès')
+    })
+
+    it('updateClient renames via renameClient cascade and refreshes all', async () => {
+      const { result } = await renderDataHook()
+      const renamed = { ...mockClients[1], nom: 'Martin et Fils' }
+      await act(async () => {
+        await result.current.updateClient(1, renamed)
+      })
+      expect(mockSheets.renameClient).toHaveBeenCalledWith(1, renamed, 'Martin & Co')
+      expect(mockSheets.updateClient).not.toHaveBeenCalled()
+      expect(mockSheets.getClients).toHaveBeenCalledTimes(2) // initial + refreshAll
+      expect(mockSheets.getPrestations).toHaveBeenCalledTimes(2)
+      expect(mockNotifySuccess).toHaveBeenCalledWith(
+        'Client renommé : 2 prestation(s), 1 paiement(s), 0 dépense(s) mis à jour'
+      )
+    })
+
+    it('updateClient without name change does not trigger rename', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.updateClient(0, { ...mockClients[0], telephone: '0611111111' })
+      })
+      expect(mockSheets.updateClient).toHaveBeenCalled()
+      expect(mockSheets.renameClient).not.toHaveBeenCalled()
+    })
+
+    it('addClient rejects a duplicate name (accent/case-insensitive)', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(result.current.addClient({ nom: 'dupont sarl', email: '' })).rejects.toThrow(
+          'Un client portant ce nom existe déjà.'
+        )
+      })
+      expect(mockSheets.addClient).not.toHaveBeenCalled()
+      expect(mockNotifyError).toHaveBeenCalledWith('Un client portant ce nom existe déjà.')
+    })
+
+    it('addClient rejects the reserved "Mon compte" name', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(result.current.addClient({ nom: 'mon compte', email: '' })).rejects.toThrow(
+          'Ce nom est réservé.'
+        )
+      })
+      expect(mockSheets.addClient).not.toHaveBeenCalled()
+    })
+
+    it('updateClient rejects renaming to an existing name, keeping own name is fine', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(
+          result.current.updateClient(1, { ...mockClients[1], nom: 'Association locale' })
+        ).rejects.toThrow('Un client portant ce nom existe déjà.')
+      })
+      expect(mockSheets.renameClient).not.toHaveBeenCalled()
+      expect(mockSheets.updateClient).not.toHaveBeenCalled()
     })
 
     it('getClientByName returns matching client', async () => {
@@ -352,6 +410,45 @@ describe('DataContext', () => {
         await result.current.updateTypePrestation(2, updated)
       })
       expect(mockSheets.updateTypePrestation).toHaveBeenCalledWith(2, updated)
+    })
+
+    it('updateTypePrestation renames via renameTypePrestation cascade and refreshes all', async () => {
+      const { result } = await renderDataHook()
+      const renamed = { ...mockTypesPrestations[0], nom: 'Consultation' }
+      await act(async () => {
+        await result.current.updateTypePrestation(0, renamed)
+      })
+      expect(mockSheets.renameTypePrestation).toHaveBeenCalledWith(0, renamed, 'Conseil')
+      expect(mockSheets.updateTypePrestation).not.toHaveBeenCalled()
+      expect(mockSheets.getTypesPrestations).toHaveBeenCalledTimes(2)
+      expect(mockSheets.getPrestations).toHaveBeenCalledTimes(2) // refreshAll
+      expect(mockNotifySuccess).toHaveBeenCalledWith(
+        'Type de prestation renommé : 3 prestation(s) mise(s) à jour'
+      )
+    })
+
+    it('addTypePrestation rejects a duplicate name (accent/case-insensitive)', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(
+          result.current.addTypePrestation({ nom: 'developpement', montant_suggere: 100 })
+        ).rejects.toThrow('Un type de prestation portant ce nom existe déjà.')
+      })
+      expect(mockSheets.addTypePrestation).not.toHaveBeenCalled()
+      expect(mockNotifyError).toHaveBeenCalledWith(
+        'Un type de prestation portant ce nom existe déjà.'
+      )
+    })
+
+    it('updateTypePrestation rejects renaming to an existing name', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(
+          result.current.updateTypePrestation(0, { ...mockTypesPrestations[0], nom: 'formation' })
+        ).rejects.toThrow('Un type de prestation portant ce nom existe déjà.')
+      })
+      expect(mockSheets.renameTypePrestation).not.toHaveBeenCalled()
+      expect(mockSheets.updateTypePrestation).not.toHaveBeenCalled()
     })
 
     it('deleteTypePrestation succeeds for type with no prestations', async () => {

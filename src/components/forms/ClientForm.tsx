@@ -7,15 +7,17 @@ import { useState, useEffect } from 'react';
 import type { Client, ClientFormData } from '@/types';
 import Input from '@/components/common/Input';
 import Button from '@/components/common/Button';
-import { isValidEmail, isValidSIRET, isValidPhone, isRequired } from '@/utils/validators';
+import { isValidEmail, isValidSIRET, isValidPhone, isRequired, isNameTaken } from '@/utils/validators';
+import { MON_COMPTE } from '@/constants';
 
 interface ClientFormProps {
   client?: Client;
+  existingNames: string[];
   onSubmit: (client: Client) => Promise<void>;
   onCancel: () => void;
 }
 
-export default function ClientForm({ client, onSubmit, onCancel }: ClientFormProps) {
+export default function ClientForm({ client, existingNames, onSubmit, onCancel }: ClientFormProps) {
   const [formData, setFormData] = useState<ClientFormData>({
     nom: client?.nom || '',
     email: client?.email || '',
@@ -33,6 +35,10 @@ export default function ClientForm({ client, onSubmit, onCancel }: ClientFormPro
     // Nom (required)
     if (!isRequired(formData.nom)) {
       newErrors.nom = 'Le nom est obligatoire';
+    } else if (isNameTaken(formData.nom, [MON_COMPTE])) {
+      newErrors.nom = 'Ce nom est réservé';
+    } else if (isNameTaken(formData.nom, existingNames)) {
+      newErrors.nom = 'Un client portant ce nom existe déjà';
     }
 
     // Email (optional but must be valid if provided)

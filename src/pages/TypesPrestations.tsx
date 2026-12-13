@@ -4,6 +4,7 @@
 
 import { useState, useMemo } from 'react';
 import { useData } from '@/contexts/DataContext';
+import { useNotification } from '@/contexts/NotificationContext';
 import type { TypePrestation } from '@/types';
 import Button from '@/components/common/Button';
 import Modal, { ConfirmModal } from '@/components/common/Modal';
@@ -17,13 +18,16 @@ import { formatCurrency } from '@/utils/currencyFormatter';
 import { matchesSearch, compareNames } from '@/utils/search';
 
 export default function TypesPrestations() {
-  const { typesPrestations, isLoading, addTypePrestation, updateTypePrestation, deleteTypePrestation } = useData();
+  const { typesPrestations, prestations, isLoading, addTypePrestation, updateTypePrestation, deleteTypePrestation } = useData();
+  const { error: notifyError } = useNotification();
 
   // UI State
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editingType, setEditingType] = useState<{ type: TypePrestation; index: number } | null>(null);
-  const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [editingType, setEditingType] = useState<TypePrestation | null>(null);
+  const [pendingRename, setPendingRename] = useState<{ type: TypePrestation; index: number; oldName: string } | null>(null);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [deletingType, setDeletingType] = useState<TypePrestation | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Filtered types based on search
@@ -44,20 +48,59 @@ export default function TypesPrestations() {
 
   const handleEdit = async (type: TypePrestation) => {
     if (editingType) {
-      await updateTypePrestation(editingType.index, type);
+      const actualIndex = typesPrestations.findIndex(
+        (t) => t._rowNumber === editingType._rowNumber
+      );
+      if (actualIndex === -1) {
+        notifyError('Type de prestation introuvable. Veuillez rafraîchir les données.');
+        setEditingType(null);
+        return;
+      }
+      if (typesPrestations[actualIndex].nom !== type.nom) {
+        setPendingRename({ type, index: actualIndex, oldName: typesPrestations[actualIndex].nom });
+        return;
+      }
+      await updateTypePrestation(actualIndex, type);
       setEditingType(null);
     }
   };
 
+  const handleConfirmRename = async () => {
+    if (pendingRename && !isRenaming) {
+      setIsRenaming(true);
+      try {
+        await updateTypePrestation(pendingRename.index, pendingRename.type);
+        setEditingType(null);
+      } catch {
+        // Error is handled in DataContext; the edit form stays open
+      } finally {
+        setPendingRename(null);
+        setIsRenaming(false);
+      }
+    }
+  };
+
+  const renameCount = pendingRename
+    ? prestations.filter((p) => String(p.type_prestation).trim() === pendingRename.oldName.trim()).length
+    : 0;
+
   const handleDelete = async () => {
-    if (deletingIndex !== null && !isDeleting) {
+    if (deletingType !== null && !isDeleting) {
       setIsDeleting(true);
       try {
-        await deleteTypePrestation(deletingIndex);
-        setDeletingIndex(null);
+        const actualIndex = typesPrestations.findIndex(
+          (t) => t._rowNumber === deletingType._rowNumber
+        );
+        if (actualIndex === -1) {
+          notifyError('Type de prestation introuvable. Veuillez rafraîchir les données.');
+          setDeletingType(null);
+          return;
+        }
+        await deleteTypePrestation(actualIndex);
+        setDeletingType(null);
       } catch (error) {
         // Error is handled in DataContext
-        setDeletingIndex(null);
+        setDeletingType(null);
       } finally {
         setIsDeleting(false);
       }
@@ -128,8 +171,8 @@ export default function TypesPrestations() {
                 <TypePrestationCard
                   key={actualIndex}
                   typePrestation={type}
-                  onEdit={() => setEditingType({ type, index: actualIndex })}
-                  onDelete={() => setDeletingIndex(actualIndex)}
+                  onEdit={() => setEditingType(type)}
+                  onDelete={() => setDeletingType(type)}
                 />
               );
             })}
@@ -185,7 +228,7 @@ export default function TypesPrestations() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                     </svg>
                                   ),
-                                  onClick: () => setEditingType({ type, index: actualIndex }),
+                                  onClick: () => setEditingType(type),
                                 },
                                 {
                                   label: 'Supprimer',
@@ -195,7 +238,7 @@ export default function TypesPrestations() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                     </svg>
                                   ),
-                                  onClick: () => setDeletingIndex(actualIndex),
+                                  onClick: () => setDeletingType(type),
                                 },
                               ]}
                             />
@@ -226,7 +269,11 @@ export default function TypesPrestations() {
         title="Ajouter un type de prestation"
         size="md"
       >
-        <TypePrestationForm onSubmit={handleAdd} onCancel={() => setIsAddModalOpen(false)} />
+        <TypePrestationForm
+          existingNames={typesPrestations.map((t) => t.nom)}
+          onSubmit={handleAdd}
+          onCancel={() => setIsAddModalOpen(false)}
+        />
       </Modal>
 
       {/* Edit Modal */}
@@ -238,21 +285,41 @@ export default function TypesPrestations() {
           size="md"
         >
           <TypePrestationForm
-            typePrestation={editingType.type}
+            typePrestation={editingType}
+            existingNames={typesPrestations
+              .filter((t) => t._rowNumber !== editingType._rowNumber)
+              .map((t) => t.nom)}
             onSubmit={handleEdit}
             onCancel={() => setEditingType(null)}
           />
         </Modal>
       )}
 
+      {/* Rename Confirmation */}
+      <ConfirmModal
+        isOpen={pendingRename !== null}
+        onClose={() => !isRenaming && setPendingRename(null)}
+        onConfirm={handleConfirmRename}
+        isLoading={isRenaming}
+        title="Renommer le type de prestation"
+        message={
+          pendingRename
+            ? `Renommer « ${pendingRename.oldName} » en « ${pendingRename.type.nom} » mettra à jour ${renameCount} prestation(s). Les factures et reçus déjà générés conserveront l'ancien nom.`
+            : ''
+        }
+        confirmText="Renommer"
+        cancelText="Annuler"
+        variant="primary"
+      />
+
       {/* Delete Confirmation */}
       <ConfirmModal
-        isOpen={deletingIndex !== null}
-        onClose={() => !isDeleting && setDeletingIndex(null)}
+        isOpen={deletingType !== null}
+        onClose={() => !isDeleting && setDeletingType(null)}
         onConfirm={handleDelete}
         title="Supprimer le type de prestation"
         message={`Êtes-vous sûr de vouloir supprimer le type "${
-          deletingIndex !== null ? typesPrestations[deletingIndex]?.nom : ''
+          deletingType?.nom ?? ''
         }" ? Cette action est irréversible.`}
         confirmText="Supprimer"
         cancelText="Annuler"

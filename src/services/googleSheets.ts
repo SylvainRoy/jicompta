@@ -582,6 +582,204 @@ export async function deleteClient(rowIndex: number): Promise<void> {
   });
 }
 
+// ==================== RENAME (cascade) ====================
+
+/**
+ * Map sheet tab titles to their numeric sheetIds (needed for updateCells ranges).
+ */
+async function getSheetIds(): Promise<Record<string, number>> {
+  const response = await sheetsRequest<{
+    sheets?: { properties: { sheetId: number; title: string } }[];
+  }>('?fields=sheets.properties(sheetId,title)');
+
+  const ids: Record<string, number> = {};
+  for (const sheet of response.sheets || []) {
+    ids[sheet.properties.title] = sheet.properties.sheetId;
+  }
+  return ids;
+}
+
+/** Convert a cell value to updateCells cellData (equivalent to a RAW write). */
+function toCellData(value: unknown): unknown {
+  if (typeof value === 'number') {
+    return { userEnteredValue: { numberValue: value } };
+  }
+  if (typeof value === 'boolean') {
+    return { userEnteredValue: { boolValue: value } };
+  }
+  return { userEnteredValue: { stringValue: String(value ?? '') } };
+}
+
+/** Build an updateCells request covering one contiguous segment of a single grid row. */
+function updateCellsRequest(
+  sheetId: number,
+  gridRowIndex: number,
+  startColumnIndex: number,
+  cells: unknown[]
+): unknown {
+  return {
+    updateCells: {
+      range: {
+        sheetId,
+        startRowIndex: gridRowIndex,
+        endRowIndex: gridRowIndex + 1,
+        startColumnIndex,
+        endColumnIndex: startColumnIndex + cells.length,
+      },
+      rows: [{ values: cells.map(toCellData) }],
+      fields: 'userEnteredValue',
+    },
+  };
+}
+
+/** Grid row indices (0-based data row index → grid row = index + 1) of rows whose
+ *  named column, trimmed, equals target. */
+function findReferenceCells(
+  sheet: { columns: ColumnMap; rows: unknown[][] },
+  colName: string,
+  target: string
+): { gridRowIndex: number; columnIndex: number }[] {
+  const columnIndex = sheet.columns[colName];
+  if (columnIndex === undefined) return [];
+  const cells: { gridRowIndex: number; columnIndex: number }[] = [];
+  sheet.rows.forEach((row, i) => {
+    if (String(row[columnIndex] ?? '').trim() === target) {
+      cells.push({ gridRowIndex: i + 1, columnIndex });
+    }
+  });
+  return cells;
+}
+
+/**
+ * Rename a client and cascade the new name to every reference
+ * (Prestation.nom_client, Paiement.client, Depense.compte) in ONE atomic
+ * spreadsheets.batchUpdate call.
+ */
+export async function renameClient(
+  rowIndex: number,
+  client: Client,
+  oldName: string
+): Promise<{ prestations: number; paiements: number; depenses: number }> {
+  // Fresh reads — never trust the app state for a cascade write
+  const [clientsSheet, prestationsSheet, paiementsSheet, depensesSheet, sheetIds] = await Promise.all([
+    readSheetWithHeaders(SHEET_TABS.CLIENTS),
+    readSheetWithHeaders(SHEET_TABS.PRESTATION),
+    readSheetWithHeaders(SHEET_TABS.PAIEMENT),
+    readSheetWithHeaders(SHEET_TABS.DEPENSE),
+    getSheetIds(),
+  ]);
+
+  const oldTrim = oldName.trim();
+  const clientRow = clientsSheet.rows[rowIndex];
+  if (!clientRow || String(clientRow[clientsSheet.columns['nom']] ?? '').trim() !== oldTrim) {
+    throw new Error('Le client a été modifié entre-temps. Veuillez rafraîchir les données.');
+  }
+  const avant = rowToObject(clientRow, clientsSheet.columns);
+
+  const clientRowValues = buildRow(clientsSheet.columns, {
+    nom: client.nom,
+    email: client.email,
+    telephone: client.telephone || '',
+    adresse: client.adresse || '',
+    numero_siret: client.numero_siret || '',
+  });
+
+  const prestationRefs = findReferenceCells(prestationsSheet, 'nom_client', oldTrim);
+  const paiementRefs = findReferenceCells(paiementsSheet, 'client', oldTrim);
+  const depenseRefs = findReferenceCells(depensesSheet, 'compte', oldTrim);
+
+  const requests: unknown[] = [
+    updateCellsRequest(sheetIds[SHEET_TABS.CLIENTS], rowIndex + 1, 0, clientRowValues),
+    ...prestationRefs.map((c) =>
+      updateCellsRequest(sheetIds[SHEET_TABS.PRESTATION], c.gridRowIndex, c.columnIndex, [client.nom])
+    ),
+    ...paiementRefs.map((c) =>
+      updateCellsRequest(sheetIds[SHEET_TABS.PAIEMENT], c.gridRowIndex, c.columnIndex, [client.nom])
+    ),
+    ...depenseRefs.map((c) =>
+      updateCellsRequest(sheetIds[SHEET_TABS.DEPENSE], c.gridRowIndex, c.columnIndex, [client.nom])
+    ),
+  ];
+
+  await sheetsRequest(':batchUpdate', 'POST', { requests });
+
+  const counts = {
+    prestations: prestationRefs.length,
+    paiements: paiementRefs.length,
+    depenses: depenseRefs.length,
+  };
+
+  await appendJournalEntry({
+    action: 'MODIFICATION',
+    entite: 'Client',
+    identifiant: client.nom,
+    description: `Renommage du client « ${oldName} » en « ${client.nom} » : ${counts.prestations} prestation(s), ${counts.paiements} paiement(s), ${counts.depenses} dépense(s) mis à jour`,
+    avant,
+    apres: {
+      nom: client.nom,
+      email: client.email,
+      telephone: client.telephone || '',
+      adresse: client.adresse || '',
+      numero_siret: client.numero_siret || '',
+      references_mises_a_jour: counts,
+    },
+  });
+
+  return counts;
+}
+
+/**
+ * Rename a type de prestation and cascade the new name to every
+ * Prestation.type_prestation reference in ONE atomic batchUpdate call.
+ */
+export async function renameTypePrestation(
+  rowIndex: number,
+  type: TypePrestation,
+  oldName: string
+): Promise<{ prestations: number }> {
+  const [typesSheet, prestationsSheet, sheetIds] = await Promise.all([
+    readSheetWithHeaders(SHEET_TABS.TYPE_PRESTATION),
+    readSheetWithHeaders(SHEET_TABS.PRESTATION),
+    getSheetIds(),
+  ]);
+
+  const oldTrim = oldName.trim();
+  const typeRow = typesSheet.rows[rowIndex];
+  if (!typeRow || String(typeRow[typesSheet.columns['nom']] ?? '').trim() !== oldTrim) {
+    throw new Error('Le type de prestation a été modifié entre-temps. Veuillez rafraîchir les données.');
+  }
+  const avant = rowToObject(typeRow, typesSheet.columns);
+
+  const typeRowValues = buildRow(typesSheet.columns, {
+    nom: type.nom,
+    montant_suggere: type.montant_suggere,
+  });
+
+  const prestationRefs = findReferenceCells(prestationsSheet, 'type_prestation', oldTrim);
+
+  const requests: unknown[] = [
+    updateCellsRequest(sheetIds[SHEET_TABS.TYPE_PRESTATION], rowIndex + 1, 0, typeRowValues),
+    ...prestationRefs.map((c) =>
+      updateCellsRequest(sheetIds[SHEET_TABS.PRESTATION], c.gridRowIndex, c.columnIndex, [type.nom])
+    ),
+  ];
+
+  await sheetsRequest(':batchUpdate', 'POST', { requests });
+
+  const counts = { prestations: prestationRefs.length };
+
+  await appendJournalEntry({
+    action: 'MODIFICATION',
+    entite: 'TypePrestation',
+    identifiant: type.nom,
+    description: `Renommage du type de prestation « ${oldName} » en « ${type.nom} » : ${counts.prestations} prestation(s) mise(s) à jour`,
+    avant,
+    apres: { nom: type.nom, montant_suggere: type.montant_suggere, references_mises_a_jour: counts },
+  });
+
+  return counts;
+}
+
 // ==================== TYPE PRESTATION ====================
 
 /**

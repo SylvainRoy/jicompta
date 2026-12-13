@@ -72,6 +72,7 @@ export class SheetsEmulator {
   private nextSheetId = 1
   private appendColShift = 0
   appendCalls: { title: string; rowIndex: number; values: Cell[] }[] = []
+  batchUpdateCalls: { requests?: unknown[] }[] = []
 
   /**
    * Model the production defect: the real values.append places appended rows
@@ -191,11 +192,36 @@ export class SheetsEmulator {
         }
 
         if (path.endsWith(':batchUpdate')) {
+          this.batchUpdateCalls.push(body)
           for (const reqItem of body.requests || []) {
             const title = reqItem?.addSheet?.properties?.title
             if (title && !this.grids[title]) {
               this.grids[title] = []
               this.sheetIds[title] = this.nextSheetId++
+            }
+            const uc = reqItem?.updateCells
+            if (uc) {
+              const sheetTitle = Object.keys(this.sheetIds).find(
+                (t) => this.sheetIds[t] === uc.range.sheetId
+              )
+              const grid = sheetTitle ? this.grids[sheetTitle] : undefined
+              if (grid) {
+                ;(uc.rows || []).forEach((r: any, i: number) => {
+                  const rowIndex = uc.range.startRowIndex + i
+                  while (grid.length <= rowIndex) grid.push([])
+                  ;(r.values || []).forEach((cell: any, j: number) => {
+                    const v = cell?.userEnteredValue
+                    grid[rowIndex][uc.range.startColumnIndex + j] =
+                      v?.stringValue !== undefined
+                        ? v.stringValue
+                        : v?.numberValue !== undefined
+                          ? v.numberValue
+                          : v?.boolValue !== undefined
+                            ? v.boolValue
+                            : ''
+                  })
+                })
+              }
             }
           }
           return HttpResponse.json({ replies: [] })

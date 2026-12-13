@@ -7,16 +7,18 @@ import { useState } from 'react';
 import type { TypePrestation, TypePrestationFormData } from '@/types';
 import Input from '@/components/common/Input';
 import Button from '@/components/common/Button';
-import { isRequired, isValidAmount } from '@/utils/validators';
+import { isRequired, isValidAmount, isNameTaken } from '@/utils/validators';
 
 interface TypePrestationFormProps {
   typePrestation?: TypePrestation;
+  existingNames: string[];
   onSubmit: (type: TypePrestation) => Promise<void>;
   onCancel: () => void;
 }
 
 export default function TypePrestationForm({
   typePrestation,
+  existingNames,
   onSubmit,
   onCancel,
 }: TypePrestationFormProps) {
@@ -34,6 +36,8 @@ export default function TypePrestationForm({
     // Nom (required)
     if (!isRequired(formData.nom)) {
       newErrors.nom = 'Le nom est obligatoire';
+    } else if (isNameTaken(formData.nom, existingNames)) {
+      newErrors.nom = 'Un type de prestation portant ce nom existe déjà';
     }
 
     // Montant suggéré (required and must be > 0)

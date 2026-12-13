@@ -122,6 +122,8 @@ The app can automatically detect existing setups or create new ones:
 - `Paiement.client` → `Client.nom`
 - `Depense.compte` → `Client.nom` or `"Mon compte"`
 
+Names act as foreign keys and must be unique (checked accent/case-insensitively via `isNameTaken`). Renames cascade atomically to all referencing rows in a single `spreadsheets.batchUpdate` via `renameClient()` / `renameTypePrestation()` in `googleSheets.ts`.
+
 ### Schema Migration Framework
 
 The app uses a versioned migration system to evolve the sheet structure safely. Full documentation: `docs/schema-migrations.md`.

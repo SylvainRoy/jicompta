@@ -34,7 +34,7 @@ describe('ClientForm', () => {
   })
 
   it('renders empty form for creation with "Ajouter" button', () => {
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     expect(nomInput()).toHaveValue('')
     expect(emailInput()).toHaveValue('')
@@ -48,7 +48,7 @@ describe('ClientForm', () => {
   })
 
   it('pre-fills all fields in edit mode and shows "Modifier" button', () => {
-    render(<ClientForm client={validClient} onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} client={validClient} onSubmit={onSubmit} onCancel={onCancel} />)
 
     expect(nomInput()).toHaveValue('Dupont SARL')
     expect(emailInput()).toHaveValue('contact@dupont.fr')
@@ -67,7 +67,7 @@ describe('ClientForm', () => {
   // which dispatches the "submit" event without triggering checkValidity().
 
   it('shows required error for empty nom on submit', async () => {
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     // Leave nom empty, put a valid email
     fireEvent.change(emailInput(), { target: { value: 'test@example.com' } })
@@ -78,7 +78,7 @@ describe('ClientForm', () => {
   })
 
   it('submits with an empty email (email is optional)', async () => {
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     fireEvent.change(nomInput(), { target: { value: 'Test Client' } })
     // Leave email empty
@@ -93,7 +93,7 @@ describe('ClientForm', () => {
   })
 
   it('does not mark the Email field as required', () => {
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     expect(emailInput()).not.toBeRequired()
     expect(screen.getByText('Email').closest('label')!.textContent).not.toContain('*')
@@ -102,7 +102,7 @@ describe('ClientForm', () => {
   })
 
   it('shows validation error for invalid email format', async () => {
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     fireEvent.change(nomInput(), { target: { value: 'Test Client' } })
     // "test@localhost" passes isRequired but fails the email regex (no dot after @)
@@ -115,7 +115,7 @@ describe('ClientForm', () => {
 
   it('shows validation error for invalid phone', async () => {
     const user = userEvent.setup()
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     await user.type(nomInput(), 'Test Client')
     await user.type(emailInput(), 'test@example.com')
@@ -128,7 +128,7 @@ describe('ClientForm', () => {
 
   it('shows validation error for invalid SIRET', async () => {
     const user = userEvent.setup()
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     await user.type(nomInput(), 'Test Client')
     await user.type(emailInput(), 'test@example.com')
@@ -141,7 +141,7 @@ describe('ClientForm', () => {
 
   it('accepts valid optional fields (valid phone and valid SIRET)', async () => {
     const user = userEvent.setup()
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     await user.type(nomInput(), 'Test Client')
     await user.type(emailInput(), 'test@example.com')
@@ -156,7 +156,7 @@ describe('ClientForm', () => {
 
   it('clears field error when user types in that field', async () => {
     const user = userEvent.setup()
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     // Submit form with empty nom and invalid email via fireEvent.submit to
     // bypass native validation and trigger the component's own error messages.
@@ -178,7 +178,7 @@ describe('ClientForm', () => {
 
   it('calls onSubmit with correct trimmed data on valid form', async () => {
     const user = userEvent.setup()
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     await user.type(nomInput(), '  Dupont SARL  ')
     await user.type(emailInput(), '  contact@dupont.fr  ')
@@ -196,7 +196,7 @@ describe('ClientForm', () => {
 
   it('calls onCancel when cancel button is clicked', async () => {
     const user = userEvent.setup()
-    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
 
     await user.click(screen.getByRole('button', { name: 'Annuler' }))
 
@@ -211,7 +211,7 @@ describe('ClientForm', () => {
       resolveSubmit = resolve
     }))
 
-    render(<ClientForm onSubmit={slowSubmit} onCancel={onCancel} />)
+    render(<ClientForm existingNames={[]} onSubmit={slowSubmit} onCancel={onCancel} />)
 
     await user.type(nomInput(), 'Test Client')
     await user.type(emailInput(), 'test@example.com')
@@ -230,4 +230,38 @@ describe('ClientForm', () => {
     })
     expect(screen.queryByText('Enregistrement...')).not.toBeInTheDocument()
   })
+
+  describe('nom uniqueness', () => {
+    it('rejects a duplicate client name ignoring accents and case', async () => {
+      render(<ClientForm existingNames={['Céline Kessler']} onSubmit={onSubmit} onCancel={onCancel} />)
+
+      fireEvent.change(nomInput(), { target: { value: 'celine kessler' } })
+      submitForm()
+
+      expect(await screen.findByText('Un client portant ce nom existe déjà')).toBeInTheDocument()
+      expect(onSubmit).not.toHaveBeenCalled()
+    })
+
+    it('rejects the reserved "Mon compte" name', async () => {
+      render(<ClientForm existingNames={[]} onSubmit={onSubmit} onCancel={onCancel} />)
+
+      fireEvent.change(nomInput(), { target: { value: 'mon compte' } })
+      submitForm()
+
+      expect(await screen.findByText('Ce nom est réservé')).toBeInTheDocument()
+      expect(onSubmit).not.toHaveBeenCalled()
+    })
+
+    it('editing a record keeping its own name submits normally', async () => {
+      render(
+        <ClientForm existingNames={['Autre Client']} client={validClient} onSubmit={onSubmit} onCancel={onCancel} />
+      )
+
+      fireEvent.submit(screen.getByRole('button', { name: 'Modifier' }).closest('form')!)
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+      expect(onSubmit).toHaveBeenCalledWith(validClient)
+    })
+  })
 })
+

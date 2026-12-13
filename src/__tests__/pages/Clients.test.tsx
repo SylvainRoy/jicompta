@@ -13,6 +13,16 @@ vi.mock('@/contexts/DataContext', () => ({
   useData: mockUseData,
 }))
 
+const mockNotification = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn(),
+}))
+vi.mock('@/contexts/NotificationContext', () => ({
+  useNotification: () => mockNotification,
+}))
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -21,6 +31,9 @@ vi.mock('@/contexts/DataContext', () => ({
 function withClients(overrides: Record<string, unknown> = {}) {
   mockUseData.mockReturnValue({
     clients: mockClients,
+    prestations: [],
+    paiements: [],
+    depenses: [],
     isLoading: false,
     addClient: vi.fn().mockResolvedValue(undefined),
     updateClient: vi.fn().mockResolvedValue(undefined),
@@ -251,5 +264,100 @@ describe('alphabetical sorting', () => {
 
     // The context array was not sorted in place
     expect(clients.map((c) => c.nom)).toEqual(originalOrder)
+  })
+})
+
+describe('rename confirmation', () => {
+  const renamePrestations = [
+    { date: '2026-03-01', nom_client: 'Association Locale', type_prestation: 'Conseil', montant: 100, paiement_id: '', associatif: false, _rowNumber: 0 },
+    { date: '2026-03-02', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 100, paiement_id: '', associatif: false, _rowNumber: 1 },
+  ]
+  const renamePaiements = [
+    { reference: '2603010001', client: 'Association Locale', total: 100, _rowNumber: 0 },
+  ]
+  const renameDepenses = [
+    { date: '2026-03-03', compte: 'Association Locale', montant: 20, description: 'Frais', _rowNumber: 0 },
+  ]
+
+  async function renameFirstClient(user: ReturnType<typeof userEvent.setup>, updateClient: ReturnType<typeof vi.fn>) {
+    withClients({
+      updateClient,
+      prestations: renamePrestations,
+      paiements: renamePaiements,
+      depenses: renameDepenses,
+    })
+    render(<Clients />)
+
+    // Alphabetical order: 'Association Locale' (index 2) is first
+    const modifierButtons = screen.getAllByText('Modifier')
+    await user.click(modifierButtons[0])
+
+    const nomInput = screen.getByPlaceholderText('Nom du client')
+    await user.clear(nomInput)
+    await user.type(nomInput, 'Nouvelle Association')
+
+    // The form's submit button is the last "Modifier" button in the DOM
+    await user.click(screen.getAllByRole('button', { name: 'Modifier' }).at(-1)!)
+  }
+
+  it('shows a confirmation with reference counts before saving a rename', async () => {
+    const updateClient = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    await renameFirstClient(user, updateClient)
+
+    expect(screen.getByText('Renommer le client')).toBeInTheDocument()
+    expect(
+      screen.getByText(/mettra à jour 1 prestation\(s\), 1 paiement\(s\) et 1 dépense\(s\)/)
+    ).toBeInTheDocument()
+    expect(screen.getByText(/conserveront l'ancien nom/)).toBeInTheDocument()
+    expect(updateClient).not.toHaveBeenCalled()
+  })
+
+  it('does not save when the rename confirmation is cancelled', async () => {
+    const updateClient = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    await renameFirstClient(user, updateClient)
+
+    const modal = screen.getByText('Renommer le client').closest('.fixed')!
+    await user.click(within(modal as HTMLElement).getByRole('button', { name: 'Annuler' }))
+
+    expect(updateClient).not.toHaveBeenCalled()
+    expect(screen.queryByText('Renommer le client')).not.toBeInTheDocument()
+    // Edit modal stays open
+    expect(screen.getByText('Modifier le client')).toBeInTheDocument()
+  })
+
+  it('calls updateClient with the freshly resolved index on confirm', async () => {
+    const updateClient = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    await renameFirstClient(user, updateClient)
+
+    await user.click(screen.getByRole('button', { name: 'Renommer' }))
+
+    expect(updateClient).toHaveBeenCalledTimes(1)
+    expect(updateClient).toHaveBeenCalledWith(
+      2, // Association Locale's index in the original array
+      expect.objectContaining({ nom: 'Nouvelle Association' })
+    )
+    expect(screen.queryByText('Modifier le client')).not.toBeInTheDocument()
+  })
+
+  it('saves directly without confirmation when the name is unchanged', async () => {
+    const updateClient = vi.fn().mockResolvedValue(undefined)
+    withClients({ updateClient })
+    const user = userEvent.setup()
+    render(<Clients />)
+
+    const modifierButtons = screen.getAllByText('Modifier')
+    await user.click(modifierButtons[0])
+
+    const emailInput = screen.getByPlaceholderText('email@exemple.com')
+    await user.clear(emailInput)
+    await user.type(emailInput, 'nouveau@asso.fr')
+
+    await user.click(screen.getAllByRole('button', { name: 'Modifier' }).at(-1)!)
+
+    expect(updateClient).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Renommer le client')).not.toBeInTheDocument()
   })
 })

@@ -13,6 +13,16 @@ vi.mock('@/contexts/DataContext', () => ({
   useData: mockUseData,
 }))
 
+const mockNotification = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  warning: vi.fn(),
+  info: vi.fn(),
+}))
+vi.mock('@/contexts/NotificationContext', () => ({
+  useNotification: () => mockNotification,
+}))
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -21,6 +31,7 @@ vi.mock('@/contexts/DataContext', () => ({
 function withTypes(overrides: Record<string, unknown> = {}) {
   mockUseData.mockReturnValue({
     typesPrestations: mockTypesPrestations,
+    prestations: [],
     isLoading: false,
     addTypePrestation: vi.fn().mockResolvedValue(undefined),
     updateTypePrestation: vi.fn().mockResolvedValue(undefined),
@@ -240,5 +251,88 @@ describe('alphabetical sorting', () => {
     expect(renderedNames).toEqual(['Atelier', 'Évaluation', 'Médiation'])
 
     expect(typesPrestations.map((t) => t.nom)).toEqual(originalOrder)
+  })
+})
+
+describe('rename confirmation', () => {
+  const renamePrestations = [
+    { date: '2026-03-01', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, paiement_id: '', associatif: false, _rowNumber: 0 },
+    { date: '2026-03-02', nom_client: 'Martin & Co', type_prestation: 'Conseil', montant: 300, paiement_id: '', associatif: false, _rowNumber: 1 },
+    { date: '2026-03-03', nom_client: 'Martin & Co', type_prestation: 'Formation', montant: 100, paiement_id: '', associatif: false, _rowNumber: 2 },
+  ]
+
+  async function renameFirstType(user: ReturnType<typeof userEvent.setup>, updateTypePrestation: ReturnType<typeof vi.fn>) {
+    withTypes({ updateTypePrestation, prestations: renamePrestations })
+    render(<TypesPrestations />)
+
+    // Alphabetical order: 'Conseil' (index 0) is first
+    const modifierButtons = screen.getAllByText('Modifier')
+    await user.click(modifierButtons[0])
+
+    const nomInput = screen.getByPlaceholderText("Ex: Cours individuel à l'unité")
+    await user.clear(nomInput)
+    await user.type(nomInput, 'Consultation')
+
+    // The form's submit button is the last "Modifier" button in the DOM
+    await user.click(screen.getAllByRole('button', { name: 'Modifier' }).at(-1)!)
+  }
+
+  it('shows a confirmation with the prestation count before saving a rename', async () => {
+    const updateTypePrestation = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    await renameFirstType(user, updateTypePrestation)
+
+    expect(screen.getByText('Renommer le type de prestation')).toBeInTheDocument()
+    expect(screen.getByText(/mettra à jour 2 prestation\(s\)/)).toBeInTheDocument()
+    expect(screen.getByText(/conserveront l'ancien nom/)).toBeInTheDocument()
+    expect(updateTypePrestation).not.toHaveBeenCalled()
+  })
+
+  it('does not save when the rename confirmation is cancelled', async () => {
+    const updateTypePrestation = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    await renameFirstType(user, updateTypePrestation)
+
+    const modal = screen.getByText('Renommer le type de prestation').closest('.fixed')!
+    await user.click(within(modal as HTMLElement).getByRole('button', { name: 'Annuler' }))
+
+    expect(updateTypePrestation).not.toHaveBeenCalled()
+    expect(screen.queryByText('Renommer le type de prestation')).not.toBeInTheDocument()
+    // Edit modal stays open
+    expect(screen.getByText('Modifier le type de prestation')).toBeInTheDocument()
+  })
+
+  it('calls updateTypePrestation with the freshly resolved index on confirm', async () => {
+    const updateTypePrestation = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    await renameFirstType(user, updateTypePrestation)
+
+    await user.click(screen.getByRole('button', { name: 'Renommer' }))
+
+    expect(updateTypePrestation).toHaveBeenCalledTimes(1)
+    expect(updateTypePrestation).toHaveBeenCalledWith(
+      0,
+      expect.objectContaining({ nom: 'Consultation' })
+    )
+    expect(screen.queryByText('Modifier le type de prestation')).not.toBeInTheDocument()
+  })
+
+  it('saves directly without confirmation when the name is unchanged', async () => {
+    const updateTypePrestation = vi.fn().mockResolvedValue(undefined)
+    withTypes({ updateTypePrestation })
+    const user = userEvent.setup()
+    render(<TypesPrestations />)
+
+    const modifierButtons = screen.getAllByText('Modifier')
+    await user.click(modifierButtons[0])
+
+    const montantInput = screen.getByRole('spinbutton')
+    await user.clear(montantInput)
+    await user.type(montantInput, '600')
+
+    await user.click(screen.getAllByRole('button', { name: 'Modifier' }).at(-1)!)
+
+    expect(updateTypePrestation).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Renommer le type de prestation')).not.toBeInTheDocument()
   })
 })

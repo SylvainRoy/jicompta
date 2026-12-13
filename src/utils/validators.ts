@@ -2,6 +2,8 @@
  * Validation utilities
  */
 
+import { normalizeForSearch } from './search';
+
 /**
  * Validate email format (RFC 5322 basic validation)
  */
@@ -147,4 +149,14 @@ export function hasMinLength(value: string, minLength: number): boolean {
  */
 export function hasMaxLength(value: string, maxLength: number): boolean {
   return !value || value.length <= maxLength;
+}
+
+/**
+ * Check if a name is already used, ignoring accents and case
+ * (e.g. "celine kessler" conflicts with "Céline Kessler").
+ */
+export function isNameTaken(name: string, existingNames: string[]): boolean {
+  return existingNames.some(
+    (n) => normalizeForSearch(n.trim()) === normalizeForSearch(name.trim())
+  );
 }
