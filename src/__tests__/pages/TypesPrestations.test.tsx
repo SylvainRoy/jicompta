@@ -224,3 +224,21 @@ describe('accent-insensitive search', () => {
     expect(screen.queryByText('Conseil')).not.toBeInTheDocument()
   })
 })
+describe('alphabetical sorting', () => {
+  it('renders types alphabetically by nom (French collation), without mutating the context array', () => {
+    const typesPrestations = [
+      { nom: 'Médiation', montant_suggere: 100, _rowNumber: 0 },
+      { nom: 'Atelier', montant_suggere: 80, _rowNumber: 1 },
+      { nom: 'Évaluation', montant_suggere: 150, _rowNumber: 2 },
+    ]
+    const originalOrder = typesPrestations.map((t) => t.nom)
+    withTypes({ typesPrestations })
+    render(<TypesPrestations />)
+
+    const rows = screen.getAllByRole('row').slice(1) // skip header
+    const renderedNames = rows.map((r) => r.cells[0].textContent)
+    expect(renderedNames).toEqual(['Atelier', 'Évaluation', 'Médiation'])
+
+    expect(typesPrestations.map((t) => t.nom)).toEqual(originalOrder)
+  })
+})

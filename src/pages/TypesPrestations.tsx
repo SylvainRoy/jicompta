@@ -14,7 +14,7 @@ import TypePrestationForm from '@/components/forms/TypePrestationForm';
 import TypePrestationCard from '@/components/common/TypePrestationCard';
 import ActionMenu from '@/components/common/ActionMenu';
 import { formatCurrency } from '@/utils/currencyFormatter';
-import { matchesSearch } from '@/utils/search';
+import { matchesSearch, compareNames } from '@/utils/search';
 
 export default function TypesPrestations() {
   const { typesPrestations, isLoading, addTypePrestation, updateTypePrestation, deleteTypePrestation } = useData();
@@ -32,8 +32,8 @@ export default function TypesPrestations() {
       ? typesPrestations.filter((type) => matchesSearch(searchQuery, type.nom))
       : typesPrestations;
 
-    // Reverse order to show newest first (last added = most recent)
-    return [...filtered].reverse();
+    // Sort alphabetically by name
+    return [...filtered].sort((a, b) => compareNames(a.nom, b.nom));
   }, [typesPrestations, searchQuery]);
 
   // Handlers

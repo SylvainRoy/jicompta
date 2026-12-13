@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeForSearch, matchesSearch } from '@/utils/search'
+import { normalizeForSearch, matchesSearch, compareNames } from '@/utils/search'
 
 describe('normalizeForSearch', () => {
   it('strips common French accents', () => {
@@ -57,5 +57,25 @@ describe('matchesSearch', () => {
 
   it('returns false when no field matches', () => {
     expect(matchesSearch('celine', 'Dupont SARL', 'dupont@example.fr')).toBe(false)
+  })
+})
+describe('compareNames', () => {
+  it('treats accents and case as equal', () => {
+    expect(compareNames('Céline', 'celine')).toBe(0)
+  })
+
+  it('sorts alphabetically ignoring accents and case', () => {
+    const sorted = ['Fabre', 'Élodie', 'dupont', 'Céline', 'Bernard'].sort(compareNames)
+    expect(sorted).toEqual(['Bernard', 'Céline', 'dupont', 'Élodie', 'Fabre'])
+  })
+
+  it('compares numbers naturally', () => {
+    expect(compareNames('Cours 2', 'Cours 10')).toBeLessThan(0)
+  })
+
+  it('treats null and undefined as empty strings', () => {
+    expect(compareNames(null, '')).toBe(0)
+    expect(compareNames(undefined, 'Alice')).toBeLessThan(0)
+    expect(compareNames('Alice', null)).toBeGreaterThan(0)
   })
 })

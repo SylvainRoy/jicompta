@@ -164,8 +164,8 @@ describe('Clients page', () => {
     await user.click(deleteButtons[0])
 
     expect(screen.getByText('Supprimer le client')).toBeInTheDocument()
-    // The list is reversed, so the first Supprimer button corresponds to
-    // the last client in the original array (Association Locale)
+    // The list is sorted alphabetically, so the first Supprimer button
+    // corresponds to Association Locale (index 2 in the original array)
     expect(
       screen.getByText(/Êtes-vous sûr de vouloir supprimer le client/),
     ).toBeInTheDocument()
@@ -231,5 +231,25 @@ describe('accent-insensitive search', () => {
 
     expect(screen.getAllByText('Céline Kessler').length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText('Dupont SARL')).not.toBeInTheDocument()
+  })
+})
+describe('alphabetical sorting', () => {
+  it('renders clients alphabetically by nom (French collation), without mutating the context array', () => {
+    const clients = [
+      { nom: 'Martin & Co', email: 'martin@example.fr', telephone: '', adresse: '', numero_siret: '', _rowNumber: 0 },
+      { nom: 'Élodie Petit', email: 'elodie@example.fr', telephone: '', adresse: '', numero_siret: '', _rowNumber: 1 },
+      { nom: 'Bernard SAS', email: 'bernard@example.fr', telephone: '', adresse: '', numero_siret: '', _rowNumber: 2 },
+    ]
+    const originalOrder = clients.map((c) => c.nom)
+    withClients({ clients })
+    render(<Clients />)
+
+    // Desktop table rows are in document order
+    const rows = screen.getAllByRole('row').slice(1) // skip header
+    const renderedNames = rows.map((r) => r.cells[0].textContent)
+    expect(renderedNames).toEqual(['Bernard SAS', 'Élodie Petit', 'Martin & Co'])
+
+    // The context array was not sorted in place
+    expect(clients.map((c) => c.nom)).toEqual(originalOrder)
   })
 })

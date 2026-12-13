@@ -26,3 +26,10 @@ export function matchesSearch(query: string, ...fields: (string | null | undefin
   if (!q) return true;
   return fields.some((field) => normalizeForSearch(field).includes(q));
 }
+
+const nameCollator = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+
+/** Alphabetical comparison for display (French collation, accent/case-insensitive). */
+export function compareNames(a: string | null | undefined, b: string | null | undefined): number {
+  return nameCollator.compare(a ?? '', b ?? '');
+}

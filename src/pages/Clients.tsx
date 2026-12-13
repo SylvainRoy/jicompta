@@ -13,7 +13,7 @@ import Loading from '@/components/common/Loading';
 import ClientForm from '@/components/forms/ClientForm';
 import ClientCard from '@/components/common/ClientCard';
 import ActionMenu from '@/components/common/ActionMenu';
-import { matchesSearch } from '@/utils/search';
+import { matchesSearch, compareNames } from '@/utils/search';
 
 export default function Clients() {
   const { clients, isLoading, addClient, updateClient, deleteClient } = useData();
@@ -33,8 +33,8 @@ export default function Clients() {
         )
       : clients;
 
-    // Reverse order to show newest first (last added = most recent)
-    return [...filtered].reverse();
+    // Sort alphabetically by name
+    return [...filtered].sort((a, b) => compareNames(a.nom, b.nom));
   }, [clients, searchQuery]);
 
   // Handlers
