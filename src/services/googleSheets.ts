@@ -486,7 +486,7 @@ export async function runDatabaseAudit(options?: {
   let inventaire;
   if (options?.verifierFichiers) {
     const inventory = await listRepositoryFiles();
-    inventaire = { files: inventory.files, missingFolders: inventory.missingFolders };
+    inventaire = { files: inventory.files, missingFolders: inventory.missingFolders, folders: inventory.folders };
     const links: FileLinkToCheck[] = [];
     for (const p of paiementsRes.data) {
       if (p.facture?.trim()) {

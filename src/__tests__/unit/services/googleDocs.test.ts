@@ -361,9 +361,30 @@ describe('checkFileLinks', () => {
     const results = await checkFileLinks([link(), link({ kind: 'recu' })])
 
     expect(requestedUrls).toHaveLength(1)
-    expect(new URL(requestedUrls[0]).searchParams.get('fields')).toBe('id,trashed,name')
+    expect(new URL(requestedUrls[0]).searchParams.get('fields')).toBe('id,trashed,name,parents,createdTime')
     expect(results[0].name).toBe('Recu_X.pdf')
     expect(results[1].name).toBe('Recu_X.pdf')
+  })
+
+  it('returns parents and createdTime for ok files and shares them across deduped links', async () => {
+    server.use(
+      http.get(`${DRIVE_BASE}/files/:id`, ({ params }) =>
+        HttpResponse.json({
+          id: params.id,
+          trashed: false,
+          name: 'Facture_X.pdf',
+          parents: ['folder-2026'],
+          createdTime: '2026-06-15T10:00:00Z',
+        })
+      )
+    )
+
+    const results = await checkFileLinks([link(), link({ kind: 'recu' })])
+
+    expect(results[0].parents).toEqual(['folder-2026'])
+    expect(results[0].createdTime).toBe('2026-06-15T10:00:00Z')
+    expect(results[1].parents).toEqual(['folder-2026'])
+    expect(results[1].createdTime).toBe('2026-06-15T10:00:00Z')
   })
 
   it('never exceeds 5 concurrent requests', async () => {
@@ -398,7 +419,7 @@ describe('listRepositoryFiles', () => {
   const FOLDER_MIME = 'application/vnd.google-apps.folder'
 
   function filesHandler(
-    folders: Record<string, { files: { id: string; name: string; mimeType: string }[]; nextPageToken?: string }>
+    folders: Record<string, { files: { id: string; name: string; mimeType: string; createdTime?: string }[]; nextPageToken?: string }>
   ) {
     const requests: { q: string | null; pageToken: string | null }[] = []
     server.use(
@@ -423,21 +444,26 @@ describe('listRepositoryFiles', () => {
         ],
       },
       'year-folder': {
-        files: [{ id: 'f2', name: 'Facture_2601020001_Y.pdf', mimeType: 'application/pdf' }],
+        files: [{ id: 'f2', name: 'Facture_2601020001_Y.pdf', mimeType: 'application/pdf', createdTime: '2026-06-15T10:00:00Z' }],
       },
       'mock-folder-recus-id': {
         files: [{ id: 'r1', name: 'Recu_2601010001_X.pdf', mimeType: 'application/pdf' }],
       },
     })
 
-    const { files, missingFolders } = await listRepositoryFiles()
+    const { files, missingFolders, folders } = await listRepositoryFiles()
 
     expect(missingFolders).toEqual([])
     expect(files).toEqual([
-      { id: 'f1', name: 'Facture_2601010001_X.pdf', mimeType: 'application/pdf', kind: 'facture', folderPath: 'Factures' },
-      { id: 'f2', name: 'Facture_2601020001_Y.pdf', mimeType: 'application/pdf', kind: 'facture', folderPath: 'Factures/2026' },
-      { id: 'r1', name: 'Recu_2601010001_X.pdf', mimeType: 'application/pdf', kind: 'recu', folderPath: 'Recus' },
+      { id: 'f1', name: 'Facture_2601010001_X.pdf', mimeType: 'application/pdf', kind: 'facture', folderPath: 'Factures', parentId: 'mock-folder-factures-id', createdTime: undefined },
+      { id: 'f2', name: 'Facture_2601020001_Y.pdf', mimeType: 'application/pdf', kind: 'facture', folderPath: 'Factures/2026', parentId: 'year-folder', createdTime: '2026-06-15T10:00:00Z' },
+      { id: 'r1', name: 'Recu_2601010001_X.pdf', mimeType: 'application/pdf', kind: 'recu', folderPath: 'Recus', parentId: 'mock-folder-recus-id', createdTime: undefined },
     ])
+    expect(folders).toEqual({
+      'mock-folder-factures-id': { path: 'Factures', kind: 'facture' },
+      'year-folder': { path: 'Factures/2026', kind: 'facture' },
+      'mock-folder-recus-id': { path: 'Recus', kind: 'recu' },
+    })
     // Folders are not returned as files and every query excludes the trash
     expect(files.find((f) => f.mimeType === FOLDER_MIME)).toBeUndefined()
     expect(requests.every((r) => r.q?.includes('trashed=false'))).toBe(true)

@@ -703,7 +703,7 @@ export default function Settings() {
             </div>
 
             <p className="text-sm text-gray-600 mb-4">
-              L'audit vérifie l'intégrité de vos données (références croisées, doublons, totaux des paiements et formats) ainsi que l'existence et le nommage des factures et reçus dans Google Drive et repère ceux qui ne sont rattachés à aucun paiement, puis l'enregistre dans le journal d'activité. La vérification des fichiers peut prendre un moment. Les audits automatiques du mode sécurisé ne vérifient pas les fichiers.
+              L'audit vérifie l'intégrité de vos données (références croisées, doublons, totaux des paiements et formats) ainsi que l'existence et le nommage des factures et reçus dans Google Drive repère ceux qui ne sont rattachés à aucun paiement et vérifie qu'ils sont rangés dans le bon dossier (Factures/année, Recus/année), puis l'enregistre dans le journal d'activité. La vérification des fichiers peut prendre un moment. Les audits automatiques du mode sécurisé ne vérifient pas les fichiers.
             </p>
 
             {auditReport !== null && (

@@ -686,6 +686,58 @@ describe('googleSheets service', () => {
         "Facture « Facture_9999999999_Old.pdf » (Factures) : le paiement 9999999999 n'existe plus dans la base (paiement supprimé après émission de la facture ?)",
       ])
     })
+
+    it('warns when a linked file sits in the wrong year folder', async () => {
+      server.use(
+        sheetsGetHandler({
+          Paiement: () =>
+            HttpResponse.json(
+              sheetsValuesResponse(
+                mockSheetsRows.paiements.headers,
+                [
+                  ['2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                ]
+              )
+            ),
+        })
+      )
+      server.use(
+        http.get(`${DRIVE_BASE}/files/:id`, ({ params }) =>
+          HttpResponse.json({
+            id: params.id,
+            trashed: false,
+            name: 'Facture_2603050001_Martin & Co.pdf',
+            parents: ['year-2025'],
+            createdTime: '2026-06-15T10:00:00Z',
+          })
+        ),
+        http.get(`${DRIVE_BASE}/files`, ({ request }) => {
+          const q = new URL(request.url).searchParams.get('q') || ''
+          if (q.includes("'mock-folder-factures-id' in parents")) {
+            return HttpResponse.json({
+              files: [
+                { id: 'year-2025', name: '2025', mimeType: 'application/vnd.google-apps.folder' },
+                { id: 'facture-id-01', name: 'Facture_2603050001_Martin & Co.pdf', mimeType: 'application/pdf', createdTime: '2026-06-15T10:00:00Z' },
+              ],
+            })
+          }
+          if (q.includes("'year-2025' in parents")) {
+            return HttpResponse.json({ files: [] })
+          }
+          return HttpResponse.json({ files: [] })
+        })
+      )
+
+      const report = await runDatabaseAudit({ verifierFichiers: true })
+
+      const emplacement = report.categories
+        .find((c) => c.categorie === 'Fichiers')
+        ?.checks.find((c) => c.id === 'fichiers_emplacement')
+      expect(emplacement?.status).toBe('avertissement')
+      expect(emplacement?.issues.map((i) => i.message)).toEqual([
+        'Paiement 2603050001 (Martin & Co): La facture « Facture_2603050001_Martin & Co.pdf » est rangée dans Factures/2025 (attendu : Factures/2026)',
+      ])
+    })
   })
 
   // ==================== Auth guard ====================

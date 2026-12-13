@@ -854,6 +854,8 @@ export interface FileLinkToCheck {
 export interface FileLinkResult extends FileLinkToCheck {
   status: FileLinkStatus;
   name?: string;
+  parents?: string[];
+  createdTime?: string;
 }
 
 const FILE_CHECK_CONCURRENCY = 5;
@@ -900,9 +902,11 @@ async function driveGet(url: string, errorPrefix: string): Promise<Response> {
 }
 
 /** Check one Drive file id via files.get (raw fetch — we need the status code). */
-async function checkOneFileId(id: string): Promise<Pick<FileLinkResult, 'status' | 'name'>> {
+async function checkOneFileId(
+  id: string
+): Promise<Pick<FileLinkResult, 'status' | 'name' | 'parents' | 'createdTime'>> {
   const response = await driveGet(
-    `${DRIVE_API_BASE}/files/${id}?fields=id,trashed,name&supportsAllDrives=true`,
+    `${DRIVE_API_BASE}/files/${id}?fields=id,trashed,name,parents,createdTime&supportsAllDrives=true`,
     'Vérification des fichiers impossible'
   );
 
@@ -913,7 +917,12 @@ async function checkOneFileId(id: string): Promise<Pick<FileLinkResult, 'status'
   }
 
   const data = await response.json().catch(() => ({}));
-  return { status: data.trashed ? 'corbeille' : 'ok', name: data.name };
+  return {
+    status: data.trashed ? 'corbeille' : 'ok',
+    name: data.name,
+    parents: data.parents,
+    createdTime: data.createdTime,
+  };
 }
 
 /**
@@ -946,9 +955,9 @@ export async function checkFileLinks(
   const worker = async () => {
     let id: string | undefined;
     while ((id = uniqueIds.shift()) !== undefined) {
-      const { status, name } = await checkOneFileId(id);
+      const { status, name, parents, createdTime } = await checkOneFileId(id);
       for (const i of linkIndexesById.get(id)!) {
-        results[i] = { ...links[i], status, name };
+        results[i] = { ...links[i], status, name, parents, createdTime };
       }
       done++;
       onProgress?.(done, total);
@@ -970,6 +979,8 @@ export interface RepositoryFile {
   mimeType: string;
   kind: 'facture' | 'recu';
   folderPath: string;
+  parentId: string;
+  createdTime?: string;
 }
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
@@ -982,6 +993,7 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 export async function listRepositoryFiles(): Promise<{
   files: RepositoryFile[];
   missingFolders: ('facture' | 'recu')[];
+  folders: Record<string, { path: string; kind: 'facture' | 'recu' }>;
 }> {
   const roots: { kind: 'facture' | 'recu'; path: string; id: string | null }[] = [
     { kind: 'facture', path: 'Factures', id: null },
@@ -990,6 +1002,7 @@ export async function listRepositoryFiles(): Promise<{
 
   const files: RepositoryFile[] = [];
   const missingFolders: ('facture' | 'recu')[] = [];
+  const folders: Record<string, { path: string; kind: 'facture' | 'recu' }> = {};
   const visited = new Set<string>();
 
   for (const root of roots) {
@@ -1003,11 +1016,12 @@ export async function listRepositoryFiles(): Promise<{
   const listFolder = async (folderId: string, kind: 'facture' | 'recu', folderPath: string) => {
     if (visited.has(folderId)) return; // guard against Drive loops
     visited.add(folderId);
+    folders[folderId] = { path: folderPath, kind };
 
     let pageToken: string | undefined;
     do {
       const q = `'${folderId}' in parents and trashed=false`;
-      let url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`;
+      let url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=nextPageToken,files(id,name,mimeType,parents,createdTime)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`;
       if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`;
 
       const response = await driveGet(url, 'Inventaire des fichiers impossible');
@@ -1020,7 +1034,7 @@ export async function listRepositoryFiles(): Promise<{
         if (f.mimeType === FOLDER_MIME) {
           await listFolder(f.id, kind, `${folderPath}/${f.name}`);
         } else {
-          files.push({ id: f.id, name: f.name, mimeType: f.mimeType, kind, folderPath });
+          files.push({ id: f.id, name: f.name, mimeType: f.mimeType, kind, folderPath, parentId: folderId, createdTime: f.createdTime });
         }
       }
       pageToken = data.nextPageToken;
@@ -1031,5 +1045,5 @@ export async function listRepositoryFiles(): Promise<{
     if (root.id) await listFolder(root.id, root.kind, root.path);
   }
 
-  return { files, missingFolders };
+  return { files, missingFolders, folders };
 }

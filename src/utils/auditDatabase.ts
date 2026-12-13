@@ -100,7 +100,11 @@ function createCheck(id: string, categorie: string, title: string): CheckBucket 
  */
 export interface AuditOptions {
   fichiers?: FileLinkResult[];
-  inventaire?: { files: RepositoryFile[]; missingFolders: ('facture' | 'recu')[] };
+  inventaire?: {
+    files: RepositoryFile[];
+    missingFolders: ('facture' | 'recu')[];
+    folders: Record<string, { path: string; kind: 'facture' | 'recu' }>;
+  };
 }
 
 export function auditDatabaseReport(data: AuditData, options?: AuditOptions): AuditReport {
@@ -534,8 +538,84 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       orphelinsBucket = chkOrphelins;
     }
 
+    let emplacementBucket: CheckBucket | undefined;
+    if (options?.fichiers && options?.inventaire) {
+      const chkEmplacement = createCheck(
+        'fichiers_emplacement',
+        CATEGORIES.FICHIERS,
+        'Emplacement des factures et reçus (Factures/année, Recus/année)'
+      );
+
+      const folders = options.inventaire.folders;
+      const linkedIds = new Set<string>();
+      paiements.forEach((p) => {
+        [p.facture, p.recu].forEach((url) => {
+          const id = url?.trim() ? extractDriveFileId(url) : null;
+          if (id) linkedIds.add(id);
+        });
+      });
+
+      // One candidate per distinct file id: linked ok results first, then
+      // unlinked inventory files (temp docs excluded — already reported).
+      interface Candidate {
+        kind: 'facture' | 'recu';
+        name: string;
+        createdTime?: string;
+        parentIds: string[];
+        link?: FileLinkResult;
+      }
+      const candidates = new Map<string, Candidate>();
+
+      (options.fichiers || []).forEach((result) => {
+        if (result.status !== 'ok' || !result.parents) return;
+        const id = extractDriveFileId(result.url);
+        if (!id || candidates.has(id)) return;
+        candidates.set(id, {
+          kind: result.kind,
+          name: result.name || result.url,
+          createdTime: result.createdTime,
+          parentIds: result.parents,
+          link: result,
+        });
+      });
+
+      (options.inventaire.files || []).forEach((f) => {
+        if (linkedIds.has(f.id) || f.mimeType === 'application/vnd.google-apps.document') return;
+        if (candidates.has(f.id)) return;
+        const match = f.name.match(/^(Facture|Recu)_/i);
+        const kind = match ? (match[1].toLowerCase() === 'facture' ? 'facture' : 'recu') : f.kind;
+        candidates.set(f.id, {
+          kind,
+          name: f.name,
+          createdTime: f.createdTime,
+          parentIds: [f.parentId],
+        });
+      });
+
+      candidates.forEach((c) => {
+        if (!c.createdTime) return;
+        const root = c.kind === 'facture' ? 'Factures' : 'Recus';
+        const expectedPath = `${root}/${new Date(c.createdTime).getFullYear()}`;
+        const parentPaths = c.parentIds
+          .map((pid) => folders[pid]?.path)
+          .filter((p): p is string => !!p);
+        if (parentPaths.includes(expectedPath)) return;
+
+        const label = `${c.kind === 'facture' ? 'La facture' : 'Le reçu'} « ${c.name} »`;
+        const prefix = c.link ? `Paiement ${c.link.reference} (${c.link.client}): ` : '';
+        const message =
+          parentPaths.length === 0
+            ? `${label} est hors des dossiers Factures et Recus du dépôt (attendu : ${expectedPath})`
+            : `${label} est rangé${c.kind === 'facture' ? 'e' : ''} dans ${parentPaths[0]} (attendu : ${expectedPath})`;
+        addIssue(chkEmplacement, avertissement(CATEGORIES.FICHIERS, `${prefix}${message}`));
+      });
+
+      emplacementBucket = chkEmplacement;
+    }
+
     allBuckets.push(chkFichiers, chkFichiersNoms);
     if (orphelinsBucket) allBuckets.push(orphelinsBucket);
+    if (emplacementBucket) allBuckets.push(emplacementBucket);
     categoryOrder.push(CATEGORIES.FICHIERS);
   }
 

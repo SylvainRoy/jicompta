@@ -420,13 +420,17 @@ describe('auditDatabase', () => {
 
     it('warns about repository files not linked from any paiement (fichiers_orphelins)', () => {
       const file = (name: string, mimeType = 'application/pdf', id = name) => ({
-        id, name, mimeType, kind: 'facture' as const, folderPath: 'Factures/2026',
+        id, name, mimeType, kind: 'facture' as const, folderPath: 'Factures/2026', parentId: 'folder-2026',
       });
       const orphelins = (
-        inventaire: { files: ReturnType<typeof file>[]; missingFolders: ('facture' | 'recu')[] },
+        inventaire: {
+          files: ReturnType<typeof file>[];
+          missingFolders: ('facture' | 'recu')[];
+          folders?: Record<string, { path: string; kind: 'facture' | 'recu' }>;
+        },
         data = baseData()
       ) =>
-        auditDatabaseReport(data, { fichiers: [], inventaire }).categories
+        auditDatabaseReport(data, { fichiers: [], inventaire: { folders: {}, ...inventaire } }).categories
           .find((c) => c.categorie === 'Fichiers')!
           .checks.find((c) => c.id === 'fichiers_orphelins')!;
 
@@ -492,12 +496,149 @@ describe('auditDatabase', () => {
       expect(linked.status).toBe('succes');
       expect(linked.issues).toEqual([]);
 
-      // totalChecks: 20 + liens + noms + orphelins
+      // totalChecks: 20 + liens + noms + orphelins + emplacement (fichiers + inventaire)
       const report = auditDatabaseReport(baseData(), {
         fichiers: [],
-        inventaire: { files: [], missingFolders: [] },
+        inventaire: { files: [], missingFolders: [], folders: {} },
       });
-      expect(report.totalChecks).toBe(23);
+      expect(report.totalChecks).toBe(24);
+    });
+
+    it('checks that factures and reçus sit in the right year folder (fichiers_emplacement)', () => {
+      const folders = {
+        'factures-root': { path: 'Factures', kind: 'facture' as const },
+        'factures-2025': { path: 'Factures/2025', kind: 'facture' as const },
+        'factures-2026': { path: 'Factures/2026', kind: 'facture' as const },
+        'recus-root': { path: 'Recus', kind: 'recu' as const },
+        'recus-2026': { path: 'Recus/2026', kind: 'recu' as const },
+      };
+      const invFile = (
+        name: string,
+        parentId: string,
+        kind: 'facture' | 'recu' = 'facture',
+        createdTime = '2026-06-15T10:00:00Z'
+      ) => ({
+        id: `inv-${name}`,
+        name,
+        mimeType: 'application/pdf',
+        kind,
+        folderPath: folders[parentId as keyof typeof folders]?.path || '',
+        parentId,
+        createdTime,
+      });
+      const link = (
+        id: string,
+        kind: 'facture' | 'recu' = 'facture',
+        extra: Record<string, unknown> = {}
+      ) => ({
+        reference: '2601100001',
+        client: 'Alice',
+        kind,
+        url: `https://drive.google.com/file/d/${id}/view`,
+        status: 'ok' as const,
+        name: `${kind === 'facture' ? 'Facture' : 'Recu'}_2601100001_Alice.pdf`,
+        ...extra,
+      });
+      const emplacement = (
+        fichiers: ReturnType<typeof link>[],
+        files: ReturnType<typeof invFile>[] = [],
+        data = baseData()
+      ) =>
+        auditDatabaseReport(data, {
+          fichiers,
+          inventaire: { files, missingFolders: [], folders },
+        }).categories
+          .find((c) => c.categorie === 'Fichiers')!
+          .checks.find((c) => c.id === 'fichiers_emplacement')!;
+
+      // Linked facture in Factures/2026 created in 2026 → OK
+      expect(
+        emplacement([link('file-ok-00000001', 'facture', { parents: ['factures-2026'], createdTime: '2026-06-15T10:00:00Z' })]).status
+      ).toBe('succes');
+
+      // Wrong year folder
+      expect(
+        emplacement([link('file-2025-000001', 'facture', { parents: ['factures-2025'], createdTime: '2026-06-15T10:00:00Z' })])
+          .issues.map((i) => i.message)
+      ).toEqual([
+        'Paiement 2601100001 (Alice): La facture « Facture_2601100001_Alice.pdf » est rangée dans Factures/2025 (attendu : Factures/2026)',
+      ]);
+
+      // Facture inside Recus/2026
+      expect(
+        emplacement([link('file-wrongroot1', 'facture', { parents: ['recus-2026'], createdTime: '2026-06-15T10:00:00Z' })])
+          .issues.map((i) => i.message)
+      ).toEqual([
+        'Paiement 2601100001 (Alice): La facture « Facture_2601100001_Alice.pdf » est rangée dans Recus/2026 (attendu : Factures/2026)',
+      ]);
+
+      // Reçu directly in the Recus root
+      expect(
+        emplacement([
+          link('file-recu-00001', 'recu', {
+            name: 'Recu_2601100001_Alice.pdf',
+            parents: ['recus-root'],
+            createdTime: '2026-06-15T10:00:00Z',
+          }),
+        ]).issues.map((i) => i.message)
+      ).toEqual([
+        'Paiement 2601100001 (Alice): Le reçu « Recu_2601100001_Alice.pdf » est rangé dans Recus (attendu : Recus/2026)',
+      ]);
+
+      // Linked file outside the repository (parent not in folders)
+      expect(
+        emplacement([link('file-out-000001', 'facture', { parents: ['some-other-folder'], createdTime: '2026-06-15T10:00:00Z' })])
+          .issues.map((i) => i.message)
+      ).toEqual([
+        'Paiement 2601100001 (Alice): La facture « Facture_2601100001_Alice.pdf » est hors des dossiers Factures et Recus du dépôt (attendu : Factures/2026)',
+      ]);
+
+      // Two parents, one correct → OK
+      expect(
+        emplacement([link('file-multi-0001', 'facture', { parents: ['some-other', 'factures-2026'], createdTime: '2026-06-15T10:00:00Z' })]).status
+      ).toBe('succes');
+
+      // Same id linked from two paiements → one warning only
+      const dup = [
+        link('file-dup-000001', 'facture', { parents: ['factures-2025'], createdTime: '2026-06-15T10:00:00Z' }),
+        { ...link('file-dup-000001', 'facture', { parents: ['factures-2025'], createdTime: '2026-06-15T10:00:00Z' }), reference: '2601100002' },
+      ];
+      expect(emplacement(dup).issues).toHaveLength(1);
+
+      // Unlinked inventory file in the wrong year → warning without paiement prefix
+      expect(
+        emplacement([], [invFile('Facture_9999999999_Alice.pdf', 'factures-2025')])
+          .issues.map((i) => i.message)
+      ).toEqual([
+        'La facture « Facture_9999999999_Alice.pdf » est rangée dans Factures/2025 (attendu : Factures/2026)',
+      ]);
+
+      // Temp Google Doc, missing createdTime and non-ok links are skipped
+      const skipped = emplacement(
+        [
+          link('file-skip-00001', 'facture', { status: 'introuvable' }),
+          link('file-skip-00002', 'facture', { parents: ['factures-2025'] }), // no createdTime
+        ],
+        [
+          {
+            ...invFile('Modèle (copie)', 'factures-2025'),
+            mimeType: 'application/vnd.google-apps.document',
+          },
+        ]
+      );
+      expect(skipped.status).toBe('succes');
+
+      // Without fichiers or inventaire → no check at all
+      expect(
+        auditDatabaseReport(baseData()).categories.find((c) => c.categorie === 'Fichiers')
+      ).toBeUndefined();
+      expect(
+        auditDatabaseReport(baseData(), {
+          inventaire: { files: [], missingFolders: [], folders },
+        }).categories
+          .find((c) => c.categorie === 'Fichiers')!
+          .checks.find((c) => c.id === 'fichiers_emplacement')
+      ).toBeUndefined();
     });
   });
 });
