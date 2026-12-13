@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { auditDatabase, auditDatabaseReport, type AuditData } from '@/utils/auditDatabase';
+import { auditDatabase, auditDatabaseReport, generateAuditHTML, type AuditData } from '@/utils/auditDatabase';
 import type { Prestation, Paiement, Depense } from '@/types';
 
 function baseData(): AuditData {
@@ -502,3 +502,27 @@ describe('auditDatabase', () => {
   });
 });
 
+
+describe('generateAuditHTML', () => {
+  const report = auditDatabaseReport({
+    clients: [{ nom: 'Client <img src=x onerror=alert(1)>', email: 'pas-un-email' }],
+    typesPrestations: [],
+    prestations: [],
+    paiements: [],
+    depenses: [],
+  })
+
+  it('has no print button', () => {
+    const html = generateAuditHTML(report, 'Dépôt')
+    expect(html).not.toContain('<button')
+    expect(html).not.toContain('window.print()')
+  })
+
+  it('escapes issue messages and the repository name', () => {
+    const html = generateAuditHTML(report, 'Dépôt <b>x</b>')
+    expect(report.issues.some((i) => i.message.includes('<img'))).toBe(true)
+    expect(html).not.toContain('<img src=x')
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    expect(html).toContain('Dépôt &lt;b&gt;x&lt;/b&gt;')
+  })
+})

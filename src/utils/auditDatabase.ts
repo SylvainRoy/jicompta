@@ -604,6 +604,16 @@ export function auditDatabase(data: AuditData, options?: { fichiers?: FileLinkRe
 /**
  * Generate a standalone HTML document for the audit report.
  */
+/** Escape text inserted into the audit HTML (messages contain client names, file names, URLs). */
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 export function generateAuditHTML(report: AuditReport, repoName: string = 'Dépôt'): string {
   const nowStr = new Date().toLocaleString('fr-FR', {
     day: '2-digit',
@@ -638,7 +648,7 @@ export function generateAuditHTML(report: AuditReport, repoName: string = 'Dép�
             ${check.issues.map((i) => `
               <li class="issue-item ${i.severity === 'erreur' ? 'issue-danger' : 'issue-warning'}">
                 <span class="issue-bullet"></span>
-                <span>${i.message}</span>
+                <span>${escapeHtml(i.message)}</span>
               </li>
             `).join('')}
           </ul>`
@@ -648,7 +658,7 @@ export function generateAuditHTML(report: AuditReport, repoName: string = 'Dép�
         <div class="check-card">
           <div class="check-header">
             <span class="check-icon ${iconClass}">${icon}</span>
-            <span class="check-title">${check.title}</span>
+            <span class="check-title">${escapeHtml(check.title)}</span>
             ${check.status === 'succes' ? '<span class="status-ok">OK</span>' : ''}
           </div>
           ${issuesListHTML}
@@ -660,7 +670,7 @@ export function generateAuditHTML(report: AuditReport, repoName: string = 'Dép�
       <div class="category-block">
         <div class="category-header">
           <div>
-            <h3 class="category-title">${cat.categorie}</h3>
+            <h3 class="category-title">${escapeHtml(cat.categorie)}</h3>
             <span class="category-subtitle">(${passedCount}/${cat.checks.length} vérifications validées)</span>
           </div>
           <span class="badge ${catBadgeClass}">${catBadgeLabel}</span>
@@ -718,17 +728,6 @@ export function generateAuditHTML(report: AuditReport, repoName: string = 'Dép�
       font-size: 14px;
       color: var(--text-muted);
     }
-    .btn-print {
-      background: var(--primary);
-      color: #fff;
-      border: none;
-      padding: 8px 16px;
-      border-radius: 6px;
-      font-weight: 600;
-      font-size: 14px;
-      cursor: pointer;
-    }
-    .btn-print:hover { opacity: 0.9; }
     .banner {
       padding: 16px 20px;
       border-radius: 8px;
@@ -798,7 +797,6 @@ export function generateAuditHTML(report: AuditReport, repoName: string = 'Dép�
     .issue-warning .issue-bullet { background: var(--warning); }
     .footer { text-align: center; font-size: 12px; color: var(--text-muted); margin-top: 32px; }
     @media print {
-      .btn-print { display: none; }
       body { padding: 0; background: #fff; }
     }
   </style>
@@ -808,9 +806,8 @@ export function generateAuditHTML(report: AuditReport, repoName: string = 'Dép�
     <div class="header">
       <div class="header-title">
         <h1>Rapport d'Audit JiCompta</h1>
-        <p>Dépôt : <strong>${repoName}</strong> &bull; Généré le ${nowStr}</p>
+        <p>Dépôt : <strong>${escapeHtml(repoName)}</strong> &bull; Généré le ${nowStr}</p>
       </div>
-      <button class="btn-print" onclick="window.print()">Imprimer / PDF</button>
     </div>
 
     <div class="banner ${isPerfect ? 'banner-success' : 'banner-warning'}">
