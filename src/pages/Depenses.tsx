@@ -17,6 +17,7 @@ import SortableHeader from '@/components/common/SortableHeader';
 import { useSortConfig, compareValues } from '@/hooks/useSortConfig';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
+import { matchesSearch } from '@/utils/search';
 
 export default function Depenses() {
   const {
@@ -54,11 +55,8 @@ export default function Depenses() {
 
     // Filter by search query
     if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(
-        (depense) =>
-          depense.compte.toLowerCase().includes(query) ||
-          depense.description.toLowerCase().includes(query)
+      filtered = filtered.filter((depense) =>
+        matchesSearch(searchQuery, depense.compte, depense.description)
       );
     }
 

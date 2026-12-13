@@ -21,6 +21,7 @@ import SortableHeader from '@/components/common/SortableHeader';
 import { useSortConfig, compareValues } from '@/hooks/useSortConfig';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
+import { matchesSearch } from '@/utils/search';
 
 export default function Paiements() {
   const {
@@ -90,11 +91,8 @@ export default function Paiements() {
 
     // Filter by search query
     if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(
-        (paiement) =>
-          paiement.client.toLowerCase().includes(query) ||
-          paiement.reference.toLowerCase().includes(query)
+      filtered = filtered.filter((paiement) =>
+        matchesSearch(searchQuery, paiement.client, paiement.reference)
       );
     }
 

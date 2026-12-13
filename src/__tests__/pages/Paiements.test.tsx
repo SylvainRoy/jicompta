@@ -231,3 +231,24 @@ describe('Paiements page - sort purity regression', () => {
     expect(unsorted.map((p) => p.reference)).toEqual(originalOrder)
   })
 })
+
+describe('accent-insensitive search', () => {
+  it('finds the payment of "Céline Kessler" when typing "Celine"', async () => {
+    const user = userEvent.setup()
+    mockUseData.mockReturnValue(
+      defaultMockReturnValue({
+        paiements: [
+          { reference: '2603010001', client: 'Céline Kessler', total: 500, _rowNumber: 0 },
+          { reference: '2603020002', client: 'Dupont SARL', total: 300, _rowNumber: 1 },
+        ],
+      }),
+    )
+    renderPage()
+
+    const searchInput = screen.getByPlaceholderText('Rechercher par client ou référence...')
+    await user.type(searchInput, 'Celine')
+
+    expect(screen.getAllByText('Céline Kessler').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('Dupont SARL')).not.toBeInTheDocument()
+  })
+})

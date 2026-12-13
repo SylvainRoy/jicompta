@@ -205,3 +205,22 @@ describe('TypesPrestations page', () => {
     expect(screen.queryByText('Supprimer le type de prestation')).not.toBeInTheDocument()
   })
 })
+
+describe('accent-insensitive search', () => {
+  it('finds "Médiation" when typing "mediation"', async () => {
+    const user = userEvent.setup()
+    withTypes({
+      typesPrestations: [
+        { nom: 'Médiation', montant_suggere: 100, _rowNumber: 0 },
+        { nom: 'Conseil', montant_suggere: 500, _rowNumber: 1 },
+      ],
+    })
+    render(<TypesPrestations />)
+
+    const searchInput = screen.getByPlaceholderText('Rechercher un type de prestation...')
+    await user.type(searchInput, 'mediation')
+
+    expect(screen.getAllByText('Médiation').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('Conseil')).not.toBeInTheDocument()
+  })
+})

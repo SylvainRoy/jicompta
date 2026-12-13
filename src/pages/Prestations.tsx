@@ -21,6 +21,7 @@ import SortableHeader from '@/components/common/SortableHeader';
 import { useSortConfig, compareValues } from '@/hooks/useSortConfig';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
+import { matchesSearch } from '@/utils/search';
 
 export default function Prestations() {
   const {
@@ -112,11 +113,8 @@ export default function Prestations() {
 
     // Filter by search query
     if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(
-        (prestation) =>
-          prestation.nom_client.toLowerCase().includes(query) ||
-          prestation.type_prestation.toLowerCase().includes(query)
+      filtered = filtered.filter((prestation) =>
+        matchesSearch(searchQuery, prestation.nom_client, prestation.type_prestation)
       );
     }
 

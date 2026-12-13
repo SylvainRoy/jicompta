@@ -450,3 +450,24 @@ describe('Prestations page', () => {
     expect(updatePrestation).toHaveBeenCalledWith(1, expect.anything())
   })
 })
+
+describe('accent-insensitive search', () => {
+  it('finds prestations of "Céline Kessler" when typing "Celine"', async () => {
+    const user = userEvent.setup()
+    mockUseData.mockReturnValue(
+      defaultDataReturn({
+        prestations: [
+          { date: '2026-03-01', nom_client: 'Céline Kessler', type_prestation: 'Conseil', montant: 500, paiement_id: '', associatif: false, _rowNumber: 0 },
+          { date: '2026-03-02', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, paiement_id: '', associatif: false, _rowNumber: 1 },
+        ],
+      }),
+    )
+    renderPage()
+
+    const searchInput = screen.getByPlaceholderText('Rechercher par client ou type...')
+    await user.type(searchInput, 'Celine')
+
+    expect(screen.getAllByText('Céline Kessler').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('Dupont SARL')).not.toBeInTheDocument()
+  })
+})

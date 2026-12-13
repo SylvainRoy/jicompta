@@ -13,6 +13,7 @@ import Loading from '@/components/common/Loading';
 import ClientForm from '@/components/forms/ClientForm';
 import ClientCard from '@/components/common/ClientCard';
 import ActionMenu from '@/components/common/ActionMenu';
+import { matchesSearch } from '@/utils/search';
 
 export default function Clients() {
   const { clients, isLoading, addClient, updateClient, deleteClient } = useData();
@@ -27,15 +28,9 @@ export default function Clients() {
   // Filtered clients based on search
   const filteredClients = useMemo(() => {
     let filtered = searchQuery.trim()
-      ? clients.filter((client) => {
-          const query = searchQuery.toLowerCase();
-          return (
-            client.nom.toLowerCase().includes(query) ||
-            client.email.toLowerCase().includes(query) ||
-            client.telephone?.toLowerCase().includes(query) ||
-            client.numero_siret?.toLowerCase().includes(query)
-          );
-        })
+      ? clients.filter((client) =>
+          matchesSearch(searchQuery, client.nom, client.email, client.telephone, client.numero_siret)
+        )
       : clients;
 
     // Reverse order to show newest first (last added = most recent)

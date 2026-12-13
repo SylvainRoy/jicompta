@@ -215,3 +215,24 @@ describe('Depenses page - sort purity regression', () => {
     expect(unsorted.map((d) => d.date)).toEqual(originalOrder)
   })
 })
+
+describe('accent-insensitive search', () => {
+  it('finds the expense described "Repas d’équipe" when typing "equipe"', async () => {
+    const user = userEvent.setup()
+    mockUseData.mockReturnValue(
+      defaultMockReturnValue({
+        depenses: [
+          { date: '2026-03-02', compte: 'Mon compte', montant: 150, description: 'Repas d’équipe', _rowNumber: 0 },
+          { date: '2026-03-08', compte: 'Mon compte', montant: 50, description: 'Fournitures de bureau', _rowNumber: 1 },
+        ],
+      }),
+    )
+    renderPage()
+
+    const searchInput = screen.getByPlaceholderText('Rechercher par compte ou description...')
+    await user.type(searchInput, 'equipe')
+
+    expect(screen.getAllByText(/Repas d.équipe/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('Fournitures de bureau')).not.toBeInTheDocument()
+  })
+})

@@ -212,3 +212,24 @@ describe('Clients page', () => {
     expect(screen.queryByText('Supprimer le client')).not.toBeInTheDocument()
   })
 })
+
+describe('accent-insensitive search', () => {
+  it('finds "Céline Kessler" when typing "Celine"', async () => {
+    const user = userEvent.setup()
+    withClients({
+      clients: [
+        { nom: 'Céline Kessler', email: 'celine@example.fr', telephone: '', adresse: '', numero_siret: '', _rowNumber: 0 },
+        { nom: 'Dupont SARL', email: 'dupont@example.fr', telephone: '', adresse: '', numero_siret: '', _rowNumber: 1 },
+      ],
+    })
+    render(<Clients />)
+
+    const searchInput = screen.getByPlaceholderText(
+      'Rechercher par nom, email, téléphone ou SIRET...',
+    )
+    await user.type(searchInput, 'Celine')
+
+    expect(screen.getAllByText('Céline Kessler').length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('Dupont SARL')).not.toBeInTheDocument()
+  })
+})

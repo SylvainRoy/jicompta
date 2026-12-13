@@ -12,6 +12,7 @@ import { useConfig } from '@/contexts/ConfigContext';
 import { useNotification } from '@/contexts/NotificationContext';
 import type { JournalLogEntry, JournalAction } from '@/types';
 import { formatDateTimeForDisplay } from '@/utils/dateFormatter';
+import { matchesSearch } from '@/utils/search';
 import Loading from '@/components/common/Loading';
 import EmptyState from '@/components/common/EmptyState';
 import SearchBar from '@/components/common/SearchBar';
@@ -225,8 +226,9 @@ export default function Journal() {
       if (actionFilter !== 'tous' && e.action !== actionFilter) return false;
       if (entiteFilter !== 'tous' && e.entite !== entiteFilter) return false;
       if (q) {
-        const haystack = `${e.description} ${e.identifiant} ${entiteLabel(e.entite)}`.toLowerCase();
-        if (!haystack.includes(q)) return false;
+        if (!matchesSearch(searchQuery, e.description, e.identifiant, entiteLabel(e.entite))) {
+          return false;
+        }
       }
       return true;
     });
