@@ -1,6 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { buildTaxReportText } from '@/services/googleDocs'
-import { formatCurrency } from '@/utils/currencyFormatter'
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { computeTaxReport, renderTaxReportHtml, generateTaxReport } from '@/services/googleDocs'
 import type { Client, Prestation, Paiement, Depense } from '@/types'
 
 // Dataset spanning 2025 / 2026 / 2027
@@ -45,74 +44,144 @@ const prestations: Prestation[] = [
 
 const typesPrestations = [{ nom: 'Conseil', montant_suggere: 500 }]
 
-function accountsBlock(text: string): string {
-  return text.slice(text.indexOf('ÉTAT DES COMPTES'), text.indexOf('NOTES IMPORTANTES'))
-}
+const compute = (year: number) =>
+  computeTaxReport(year, prestations, paiements, clients, typesPrestations, depenses)
 
-describe('buildTaxReportText', () => {
-  const text2026 = buildTaxReportText(2026, prestations, paiements, clients, typesPrestations, depenses)
-  const block2026 = accountsBlock(text2026)
+const data2026 = compute(2026)
+const monCompte = data2026.accounts.find((a) => a.nom === 'Mon compte')!
+const clientAsso = data2026.accounts.find((a) => a.nom === 'Client Asso')!
 
+describe('computeTaxReport', () => {
   it('computes Mon compte opening, year movements and closing for 2026', () => {
-    expect(block2026).toContain('ÉTAT DES COMPTES AU 31/12/2026')
-    expect(block2026).toContain(`Mon compte:\n  Solde au 01/01/2026: ${formatCurrency(800)}`)
-    expect(block2026).toContain(`Paiements encaissés en 2026 (2): +${formatCurrency(800)}`)
-    expect(block2026).toContain(`15/02/2026 - 2602150001 - ${formatCurrency(500)}`)
-    expect(block2026).toContain(`10/08/2026 - 2608100001 - ${formatCurrency(300)}`)
-    expect(block2026).toContain(`Dépenses en 2026 (1): -${formatCurrency(50)}`)
-    expect(block2026).toContain(`20/05/2026 - Frais 2026 - ${formatCurrency(50)}`)
-    expect(block2026).toContain(`Solde au 31/12/2026: ${formatCurrency(1550)}`)
-  })
-
-  it('excludes movements of other years from the accounts block', () => {
-    expect(block2026).not.toContain('2511150001')
-    expect(block2026).not.toContain('Frais 2025')
-    expect(block2026).not.toContain('2701010001')
-    expect(block2026).not.toContain('Frais 2027')
-    expect(block2026).not.toContain('Débit 2025')
+    expect(monCompte.opening).toBe(800)
+    expect(monCompte.closing).toBe(1550)
+    expect(monCompte.movements).toEqual([
+      { date: '2026-02-15', nature: 'Paiement encaissé', libelle: '2602150001', credit: 500, debit: 0 },
+      { date: '2026-05-20', nature: 'Dépense', libelle: 'Frais 2026', credit: 0, debit: 50 },
+      { date: '2026-08-10', nature: 'Paiement encaissé', libelle: '2608100001', credit: 300, debit: 0 },
+    ])
   })
 
   it('shows the client account with opening and 2026 movements', () => {
-    expect(block2026).toContain(`Client Asso:\n  Solde au 01/01/2026: ${formatCurrency(100)}`)
-    expect(block2026).toContain(`Prestations associatives en 2026 (1): +${formatCurrency(40)}`)
-    expect(block2026).toContain(`05/07/2026 - Don - ${formatCurrency(40)}`)
-    expect(block2026).toContain(`Dépenses en 2026 (1): -${formatCurrency(30)}`)
-    expect(block2026).toContain(`10/06/2026 - Remboursement - ${formatCurrency(30)}`)
-    expect(block2026).toContain(`Solde au 31/12/2026: ${formatCurrency(110)}`)
+    expect(clientAsso.opening).toBe(100)
+    expect(clientAsso.closing).toBe(110)
+    expect(clientAsso.movements).toEqual([
+      { date: '2026-06-10', nature: 'Dépense', libelle: 'Remboursement', credit: 0, debit: 30 },
+      { date: '2026-07-05', nature: 'Prestation associative', libelle: 'Don', credit: 40, debit: 0 },
+    ])
   })
 
-  it('hides clients without opening or year movements', () => {
-    expect(block2026).not.toContain('Client Net Zero')
-    expect(block2026).not.toContain('Client Futur')
+  it('hides clients without opening or year movements and ignores non-ISO dates', () => {
+    expect(data2026.accounts.map((a) => a.nom)).toEqual(['Mon compte', 'Client Asso'])
   })
 
-  it('reports the new summary counts', () => {
-    expect(text2026).toContain(`Nombre de clients ayant payé en 2026: 2`)
-    // The 2025-12-15 prestation counts as encaissée, not réalisée
-    expect(text2026).toContain(`Nombre de prestations encaissées: 2`)
-    expect(text2026).toContain(`Nombre de prestations réalisées en 2026: 2`)
-    expect(text2026).toContain(`Nombre de paiements encaissés: 2`)
+  it('reports the summary counts', () => {
+    expect(data2026.summary).toEqual({
+      chiffreAffaires: 800,
+      clientsAyantPaye: 2,
+      // The 2025-12-15 prestation counts as encaissée, not réalisée
+      prestationsEncaissees: 2,
+      prestationsRealisees: 2,
+      paiementsEncaisses: 2,
+    })
   })
 
-  it('includes the encaissement note and the updated accounts note', () => {
-    expect(text2026).toContain(
-      "Les prestations sont rattachées à l'année de leur encaissement ; certaines peuvent dater de l'année précédente."
-    )
-    expect(text2026).toContain(
-      `L'état des comptes présente pour chaque compte le solde au 01/01/2026, les mouvements de l'année et le solde au 31/12/2026 ; les opérations postérieures au 31/12/2026 sont exclues`
-    )
+  it('fills months, quarters, breakdowns and detail rows', () => {
+    expect(data2026.months).toHaveLength(12)
+    expect(data2026.months[1]).toEqual({ label: 'Février', encaissements: 500, depenses: 0 })
+    expect(data2026.months[4]).toEqual({ label: 'Mai', encaissements: 0, depenses: 50 })
+    expect(data2026.quarters).toHaveLength(4)
+    expect(data2026.quarters[0]).toEqual({ label: 'T1 (Janvier - Mars)', encaissements: 500, depenses: 0 })
+    expect(data2026.byClient.map((r) => r.label)).toEqual(['Client A', 'Client B'])
+    expect(data2026.byType).toEqual([{ label: 'Conseil', montant: 800 }])
+    expect(data2026.byMethod).toEqual([{ label: 'Non spécifié', montant: 800 }])
+    expect(data2026.prestations.map((p) => p.datePrestation)).toEqual(['2025-12-15', '2026-08-01'])
+    expect(data2026.paiements.map((p) => p.reference)).toEqual(['2602150001', '2608100001'])
+  })
+
+  it('includes the notes', () => {
+    expect(data2026.notes.some((n) =>
+      n.includes(`L'état des comptes présente pour chaque compte le solde au 01/01/2026`)
+    )).toBe(true)
+    expect(data2026.notes).toHaveLength(9)
   })
 
   it('produces a correct 2025 report', () => {
-    const text2025 = buildTaxReportText(2025, prestations, paiements, clients, typesPrestations, depenses)
-    const block2025 = accountsBlock(text2025)
+    const data2025 = compute(2025)
+    const mc = data2025.accounts.find((a) => a.nom === 'Mon compte')!
+    expect(mc.opening).toBe(0)
+    expect(mc.closing).toBe(800)
+    expect(mc.movements.map((m) => m.libelle)).toEqual(['Frais 2025', '2511150001'])
+    const allLibelles = data2025.accounts.flatMap((a) => a.movements.map((m) => m.libelle))
+    expect(allLibelles).not.toContain('Frais 2026')
+    expect(allLibelles).not.toContain('Frais 2027')
+    expect(allLibelles).not.toContain('2602150001')
+    expect(allLibelles).not.toContain('2701010001')
+  })
+})
 
-    expect(block2025).toContain(`Solde au 31/12/2025: ${formatCurrency(800)}`)
-    expect(block2025).toContain('2511150001')
-    expect(block2025).toContain('Frais 2025')
-    expect(block2025).not.toContain('2602150001')
-    expect(block2025).not.toContain('Frais 2026')
-    expect(block2025).not.toContain('2701010001')
-    expect(block2025).not.toContain('Frais 2027')
+describe('renderTaxReportHtml', () => {
+  const html = renderTaxReportHtml(data2026)
+
+  it('renders every section as a table with totals in tfoot', () => {
+    const sections = html.split('<h2>').slice(1)
+    expect(sections.length).toBe(10)
+    expect(html.match(/<table>/g)!.length).toBeGreaterThanOrEqual(10)
+    expect(html).toContain('<tfoot><tr><td>TOTAL</td>')
+    expect(html).toContain('Rapport fiscal 2026')
+    expect(html).toContain('Période du 01/01/2026 au 31/12/2026')
+    expect(html).toContain('État des comptes au 31/12/2026')
+    expect(html).toContain('Solde au 01/01/2026')
+    expect(html).toContain('Solde au 31/12/2026')
+    expect(html).toContain('Total des mouvements')
+  })
+
+  it('escapes multi-line HTML in a single cell', () => {
+    const evil: Depense[] = [
+      ...depenses,
+      { date: '2026-05-21', compte: 'Mon compte', montant: 5, description: 'Ligne 1\nLigne 2 <script>alert(1)</script>' },
+    ]
+    const h = renderTaxReportHtml(computeTaxReport(2026, prestations, paiements, clients, typesPrestations, evil))
+    expect(h).not.toContain('<script>alert(1)</script>')
+    expect(h).toContain('Ligne 1\nLigne 2 &lt;script&gt;alert(1)&lt;/script&gt;')
+    const cell = h.match(/<td class="preline">Ligne 1[\s\S]*?<\/td>/)!
+    expect(cell).not.toBeNull()
+    expect(cell[0]).toContain('alert(1)')
+  })
+
+  it('has print styles and no print button', () => {
+    expect(html).not.toContain('window.print()')
+    expect(html).not.toContain('<button')
+    expect(html).toContain('@media print')
+    expect(html).toContain('@page')
+    expect(html).toContain('tfoot { display: table-row-group; }')
+  })
+
+  it('marks negative bénéfice with the negative class', () => {
+    const h = renderTaxReportHtml(computeTaxReport(2026, prestations, paiements, clients, typesPrestations, [
+      { date: '2026-02-10', compte: 'Mon compte', montant: 9000, description: 'Grosse dépense' },
+    ]))
+    expect(h).toContain('class="num negative"')
+  })
+})
+
+describe('generateTaxReport', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('creates a Blob with the rendered HTML and opens it', async () => {
+    const openMock = vi.fn()
+    const urlMock = vi.fn().mockReturnValue('blob:fake')
+    vi.stubGlobal('open', openMock)
+    vi.stubGlobal('URL', { ...URL, createObjectURL: urlMock })
+    window.open = openMock
+    window.URL.createObjectURL = urlMock
+
+    const name = await generateTaxReport(2026, prestations, paiements, clients, typesPrestations, depenses)
+    expect(name).toBe('Rapport_Fiscal_2026.html')
+    expect(urlMock).toHaveBeenCalledWith(expect.any(Blob))
+    const blob = urlMock.mock.calls[0][0] as Blob
+    expect(blob.type).toContain('text/html')
+    expect(await blob.text()).toContain('Rapport fiscal 2026')
+    expect(openMock).toHaveBeenCalledWith('blob:fake', '_blank')
   })
 })

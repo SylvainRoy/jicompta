@@ -352,18 +352,68 @@ function escapeHtml(str: string): string {
 /**
  * Generate annual tax report and open in a new browser tab
  */
+// ==================== Tax report ====================
+
+export interface TaxReportAccountMovement {
+  date: string;
+  nature: 'Paiement encaissé' | 'Prestation associative' | 'Dépense';
+  libelle: string;
+  credit: number;
+  debit: number;
+}
+
+export interface TaxReportAccount {
+  nom: string;
+  opening: number;
+  closing: number;
+  movements: TaxReportAccountMovement[];
+}
+
+export interface TaxReportData {
+  year: number;
+  generatedOn: string; // ISO today
+  summary: {
+    chiffreAffaires: number;
+    clientsAyantPaye: number;
+    prestationsEncaissees: number;
+    prestationsRealisees: number;
+    paiementsEncaisses: number;
+  };
+  months: { label: string; encaissements: number; depenses: number }[];
+  quarters: { label: string; encaissements: number; depenses: number }[];
+  byClient: { label: string; montant: number }[];
+  byType: { label: string; montant: number }[];
+  byMethod: { label: string; montant: number }[];
+  prestations: {
+    datePrestation: string;
+    client: string;
+    type: string;
+    montant: number;
+    dateEncaissement: string;
+  }[];
+  paiements: {
+    dateEncaissement: string;
+    client: string;
+    reference: string;
+    montant: number;
+    mode: string;
+  }[];
+  accounts: TaxReportAccount[];
+  notes: string[];
+}
+
 /**
- * Build the plain-text content of the annual tax report.
+ * Compute every figure of the annual tax report.
  * Pure function (no window/fetch) so it can be unit-tested.
  */
-export function buildTaxReportText(
+export function computeTaxReport(
   year: number,
   prestations: Prestation[],
   paiements: Paiement[],
   clients: Client[],
   typesPrestations: { nom: string; montant_suggere: number }[],
   depenses: Depense[]
-): string {
+): TaxReportData {
 
   // Filter data for the year (exclude associative prestations from revenue calculations)
   const yearPrestations = prestations.filter((p) => {
@@ -432,36 +482,6 @@ export function buildTaxReportText(
     expensesByMonth[depenseMonth] = (expensesByMonth[depenseMonth] || 0) + (Number(d.montant) || 0);
   });
 
-  const formatMathLine = (label: string, encaisse: number, expense: number): string => {
-    const labelCol = label.padEnd(26);
-    const encaisseCol = formatCurrency(encaisse).padStart(16);
-    const expenseCol = formatCurrency(expense).padStart(16);
-    const netCol = formatCurrency(encaisse - expense).padStart(16);
-    return `${labelCol}${encaisseCol}${expenseCol}${netCol}\n`;
-  };
-
-  const mathHeaderLine = (labelHeader: string): string => {
-    const labelCol = labelHeader.padEnd(26);
-    const encaisseCol = 'Encaissements'.padStart(16);
-    const expenseCol = 'Dépenses'.padStart(16);
-    const netCol = 'Bénéfice'.padStart(16);
-    const separator = '-'.repeat(74);
-    return `${labelCol}${encaisseCol}${expenseCol}${netCol}\n${separator}\n`;
-  };
-
-  const formatKeyValueLine = (label: string, amount: number, labelWidth = 65): string => {
-    const labelCol = label.padEnd(labelWidth);
-    const amountCol = formatCurrency(amount).padStart(16);
-    return `${labelCol}${amountCol}\n`;
-  };
-
-  const keyValueHeaderLine = (labelHeader: string, labelWidth = 65): string => {
-    const labelCol = labelHeader.padEnd(labelWidth);
-    const amountCol = 'Encaissements'.padStart(16);
-    const separator = '-'.repeat(labelWidth + 16);
-    return `${labelCol}${amountCol}\n${separator}\n`;
-  };
-
   // Prestations encaissées (rattachées à l'année d'encaissement, pas de réalisation)
   const encaissedPrestations: Array<Prestation & { date_encaissement: string }> = [];
   yearPaiements.forEach((pmt) => {
@@ -474,119 +494,6 @@ export function buildTaxReportText(
     });
   });
 
-  const documentTitle = `Rapport Fiscal ${year} - JiCompta`;
-  let reportText = `${documentTitle}\n\n`;
-
-  // Summary
-  reportText += `RÉSUMÉ DE L'ANNÉE ${year}\n\n` +
-    `Chiffre d'affaires encaissé: ${formatCurrency(totalRevenue)}\n` +
-    `Nombre de clients ayant payé en ${year}: ${new Set(yearPaiements.map((p) => p.client)).size}\n` +
-    `Nombre de prestations encaissées: ${encaissedPrestations.length}\n` +
-    `Nombre de prestations réalisées en ${year}: ${yearPrestations.length}\n` +
-    `Nombre de paiements encaissés: ${yearPaiements.length}\n\n\n`;
-
-  // Monthly breakdown
-  const monthNames = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-                      'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
-  reportText += 'ENCAISSEMENTS, DÉPENSES ET BÉNÉFICE PAR MOIS\n\n';
-  reportText += mathHeaderLine('Mois');
-  let totalByMonth = 0;
-  let totalExpenses = 0;
-  for (let month = 1; month <= 12; month++) {
-    const monthKey = String(month).padStart(2, '0');
-    const revenue = revenueByMonth[monthKey] || 0;
-    const expense = expensesByMonth[monthKey] || 0;
-    reportText += formatMathLine(monthNames[month - 1], revenue, expense);
-    totalByMonth += revenue;
-    totalExpenses += expense;
-  }
-  reportText += `${'-'.repeat(74)}\n`;
-  reportText += formatMathLine('TOTAL', totalByMonth, totalExpenses);
-  reportText += '\n\n\n';
-
-  // Quarterly breakdown
-  const quarterNames = ['T1 (Janvier - Mars)', 'T2 (Avril - Juin)', 'T3 (Juillet - Septembre)', 'T4 (Octobre - Décembre)'];
-  reportText += 'ENCAISSEMENTS, DÉPENSES ET BÉNÉFICE PAR TRIMESTRE\n\n';
-  reportText += mathHeaderLine('Trimestre');
-  let totalByQuarter = 0;
-  let totalExpensesByQuarter = 0;
-  for (let q = 0; q < 4; q++) {
-    let quarterRevenue = 0;
-    let quarterExpenses = 0;
-    for (let m = 1; m <= 3; m++) {
-      const monthKey = String(q * 3 + m).padStart(2, '0');
-      quarterRevenue += revenueByMonth[monthKey] || 0;
-      quarterExpenses += expensesByMonth[monthKey] || 0;
-    }
-    reportText += formatMathLine(quarterNames[q], quarterRevenue, quarterExpenses);
-    totalByQuarter += quarterRevenue;
-    totalExpensesByQuarter += quarterExpenses;
-  }
-  reportText += `${'-'.repeat(74)}\n`;
-  reportText += formatMathLine('TOTAL', totalByQuarter, totalExpensesByQuarter);
-  reportText += '\n\n\n';
-
-  // Clients breakdown
-  reportText += 'ENCAISSEMENTS PAR CLIENT\n\n';
-  reportText += keyValueHeaderLine('Client', 65);
-  allClients.forEach(([client, revenue]) => {
-    reportText += formatKeyValueLine(client, revenue, 65);
-  });
-  const totalByClient = allClients.reduce((sum, [, revenue]) => sum + revenue, 0);
-  reportText += `${'-'.repeat(81)}\n`;
-  reportText += formatKeyValueLine('TOTAL', totalByClient, 65);
-  reportText += '\n\n\n';
-
-  // Service type breakdown
-  reportText += 'ENCAISSEMENTS PAR TYPE DE PRESTATION\n\n';
-  reportText += keyValueHeaderLine('Type de prestation', 65);
-  Object.entries(revenueByType)
-    .sort(([, a], [, b]) => b - a)
-    .forEach(([type, revenue]) => {
-      reportText += formatKeyValueLine(type, revenue, 65);
-    });
-  const totalByType = Object.values(revenueByType).reduce((sum, revenue) => sum + revenue, 0);
-  reportText += `${'-'.repeat(81)}\n`;
-  reportText += formatKeyValueLine('TOTAL', totalByType, 65);
-  reportText += '\n\n\n';
-
-  // Payment method breakdown
-  reportText += 'ENCAISSEMENTS PAR MODE DE PAIEMENT\n\n';
-  reportText += keyValueHeaderLine('Mode de paiement', 65);
-  Object.entries(revenueByMethod)
-    .sort(([, a], [, b]) => b - a)
-    .forEach(([method, revenue]) => {
-      const methodName = method.charAt(0).toUpperCase() + method.slice(1);
-      reportText += formatKeyValueLine(methodName, revenue, 65);
-    });
-  const totalByMethod = Object.values(revenueByMethod).reduce((sum, revenue) => sum + revenue, 0);
-  reportText += `${'-'.repeat(81)}\n`;
-  reportText += formatKeyValueLine('TOTAL', totalByMethod, 65);
-  reportText += '\n\n\n';
-
-  reportText += 'DÉTAIL DES PRESTATIONS ENCAISSÉES\n' +
-    "Les prestations sont rattachées à l'année de leur encaissement ; certaines peuvent dater de l'année précédente.\n\n";
-  encaissedPrestations
-    .sort((a, b) => a.date_encaissement.localeCompare(b.date_encaissement))
-    .forEach((p) => {
-      const datePrestation = formatDateForDisplay(p.date);
-      const dateEncaissement = formatDateForDisplay(p.date_encaissement);
-      reportText += `${datePrestation} - ${p.nom_client} - ${p.type_prestation} - ${formatCurrency(p.montant)} - Encaissé le ${dateEncaissement}\n`;
-    });
-  const totalPrestations = encaissedPrestations.reduce((sum, p) => sum + (Number(p.montant) || 0), 0);
-  reportText += `\n${formatKeyValueLine('TOTAL', totalPrestations, 10)}\n\n\n`;
-
-  // Detailed payments list
-  reportText += 'DÉTAIL DES PAIEMENTS ENCAISSÉS\n\n';
-  yearPaiements
-    .sort((a, b) => (a.date_encaissement || '').localeCompare(b.date_encaissement || ''))
-    .forEach((p) => {
-      const date = p.date_encaissement ? formatDateForDisplay(p.date_encaissement) : 'Non renseigné';
-      reportText += `${date} - ${p.client} - ${p.reference} - ${formatCurrency(p.total)} - ${p.mode_encaissement || 'Non spécifié'}\n`;
-    });
-  const totalPaiements = yearPaiements.reduce((sum, p) => sum + (Number(p.total) || 0), 0);
-  reportText += `\n${formatKeyValueLine('TOTAL', totalPaiements, 10)}\n\n\n`;
-
   // Accounts state — opening balance, year movements, closing balance.
   // Rows with a missing/non-ISO date are ignored (flagged by the audit).
   const yearStart = `${year}-01-01`;
@@ -594,118 +501,198 @@ export function buildTaxReportText(
   const isISODate = (d: string | undefined | null): d is string =>
     !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
 
-  interface AccountMovement {
-    date: string;
-    label: string;
-    montant: number;
-  }
+  const buildAccount = (
+    nom: string,
+    creditNature: TaxReportAccountMovement['nature'],
+    credits: { date: string; label: string; montant: number }[],
+    debits: { date: string; label: string; montant: number }[]
+  ): TaxReportAccount => {
+    const movements: TaxReportAccountMovement[] = [
+      ...credits.map((m) => ({ date: m.date, nature: creditNature, libelle: m.label, credit: m.montant, debit: 0 })),
+      ...debits.map((m) => ({ date: m.date, nature: 'Dépense' as const, libelle: m.label, credit: 0, debit: m.montant })),
+    ];
+    const sum = (list: { montant: number }[]) => list.reduce((acc, m) => acc + m.montant, 0);
 
-  const accountSection = (
-    title: string,
-    creditTitle: string,
-    credits: AccountMovement[],
-    debits: AccountMovement[]
-  ): { text: string; hasContent: boolean } => {
-    const before = (m: AccountMovement) => m.date < yearStart;
-    const during = (m: AccountMovement) => m.date >= yearStart && m.date <= yearEnd;
-    const sum = (list: AccountMovement[]) => list.reduce((acc, m) => acc + m.montant, 0);
+    const opening =
+      sum(credits.filter((m) => m.date < yearStart)) - sum(debits.filter((m) => m.date < yearStart));
+    const yearMovements = movements
+      .filter((m) => m.date >= yearStart && m.date <= yearEnd)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const closing = opening + sum(yearMovements.map((m) => ({ montant: m.credit }))) - sum(yearMovements.map((m) => ({ montant: m.debit })));
 
-    const opening = sum(credits.filter(before)) - sum(debits.filter(before));
-    const yearCredits = credits.filter(during).sort((a, b) => a.date.localeCompare(b.date));
-    const yearDebits = debits.filter(during).sort((a, b) => a.date.localeCompare(b.date));
-    const closing = opening + sum(yearCredits) - sum(yearDebits);
-
-    let text = `${title}:\n`;
-    text += `  Solde au 01/01/${year}: ${formatCurrency(opening)}\n`;
-    if (yearCredits.length === 0 && yearDebits.length === 0) {
-      text += `  Aucun mouvement en ${year}\n`;
-    } else {
-      if (yearCredits.length > 0) {
-        text += `  ${creditTitle} en ${year} (${yearCredits.length}): +${formatCurrency(sum(yearCredits))}\n`;
-        yearCredits.forEach((m) => {
-          text += `    ${formatDateForDisplay(m.date)} - ${m.label} - ${formatCurrency(m.montant)}\n`;
-        });
-      }
-      if (yearDebits.length > 0) {
-        text += `  Dépenses en ${year} (${yearDebits.length}): -${formatCurrency(sum(yearDebits))}\n`;
-        yearDebits.forEach((m) => {
-          text += `    ${formatDateForDisplay(m.date)} - ${m.label} - ${formatCurrency(m.montant)}\n`;
-        });
-      }
-    }
-    text += `  Solde au 31/12/${year}: ${formatCurrency(closing)}\n`;
-
-    const hasContent = opening !== 0 || yearCredits.length > 0 || yearDebits.length > 0;
-    return { text, hasContent };
+    return { nom, opening, closing, movements: yearMovements };
   };
 
-  reportText += `ÉTAT DES COMPTES AU 31/12/${year}\n\n`;
+  const accounts: TaxReportAccount[] = [];
 
   // Mon compte (always shown)
-  const monCompteCredits: AccountMovement[] = paiements
-    .filter((p) => isISODate(p.date_encaissement))
-    .map((p) => ({ date: p.date_encaissement!, label: p.reference, montant: Number(p.total) || 0 }));
-  const monCompteDebits: AccountMovement[] = depenses
-    .filter((d) => d.compte === MON_COMPTE && isISODate(d.date))
-    .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }));
-  reportText += accountSection(MON_COMPTE, 'Paiements encaissés', monCompteCredits, monCompteDebits).text;
+  accounts.push(
+    buildAccount(
+      MON_COMPTE,
+      'Paiement encaissé',
+      paiements
+        .filter((p) => isISODate(p.date_encaissement))
+        .map((p) => ({ date: p.date_encaissement!, label: p.reference, montant: Number(p.total) || 0 })),
+      depenses
+        .filter((d) => d.compte === MON_COMPTE && isISODate(d.date))
+        .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }))
+    )
+  );
 
   // Client accounts (alphabetical, shown only with opening or year movements)
   [...clients].sort((a, b) => compareNames(a.nom, b.nom)).forEach((client) => {
-    const clientCredits: AccountMovement[] = prestations
-      .filter((p) => p.nom_client === client.nom && p.associatif && isISODate(p.date))
-      .map((p) => ({ date: p.date, label: p.type_prestation, montant: Number(p.montant) || 0 }));
-    const clientDebits: AccountMovement[] = depenses
-      .filter((d) => d.compte === client.nom && isISODate(d.date))
-      .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }));
-
-    const section = accountSection(client.nom, 'Prestations associatives', clientCredits, clientDebits);
-    if (section.hasContent) {
-      reportText += '\n' + section.text;
+    const account = buildAccount(
+      client.nom,
+      'Prestation associative',
+      prestations
+        .filter((p) => p.nom_client === client.nom && p.associatif && isISODate(p.date))
+        .map((p) => ({ date: p.date, label: p.type_prestation, montant: Number(p.montant) || 0 })),
+      depenses
+        .filter((d) => d.compte === client.nom && isISODate(d.date))
+        .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }))
+    );
+    if (account.opening !== 0 || account.movements.length > 0) {
+      accounts.push(account);
     }
   });
-  reportText += '\n\n';
 
-  // Notes
-  reportText += 'NOTES IMPORTANTES\n\n' +
-    `- Ce rapport couvre la période du 01/01/${year} au 31/12/${year}\n` +
-    `- Seuls les paiements effectivement encaissés sont comptabilisés dans le chiffre d'affaires\n` +
-    `- Les prestations associatives ne génèrent pas de revenu et ne sont pas incluses dans le chiffre d'affaires\n` +
-    `- Les prestations associatives créditent le compte du client associé\n` +
-    `- L'état des comptes présente pour chaque compte le solde au 01/01/${year}, les mouvements de l'année et le solde au 31/12/${year} ; les opérations postérieures au 31/12/${year} sont exclues\n` +
-    `- Les dépenses et le bénéfice par mois et par trimestre ne comptabilisent que les dépenses du compte personnel (${MON_COMPTE})\n` +
-    `- Tous les totaux (par mois, par client, par type, par mode, prestations, paiements) correspondent au chiffre d'affaires encaissé\n` +
-    `- Montants en EUR\n` +
-    `- Rapport généré le ${formatDateForDisplay(new Date().toISOString().split('T')[0])}\n`;
+  const monthNames = ['Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+                      'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
+  const quarterNames = ['T1 (Janvier - Mars)', 'T2 (Avril - Juin)', 'T3 (Juillet - Septembre)', 'T4 (Octobre - Décembre)'];
 
-  return reportText;
+  const generatedOn = new Date().toISOString().split('T')[0];
+
+  return {
+    year,
+    generatedOn,
+    summary: {
+      chiffreAffaires: totalRevenue,
+      clientsAyantPaye: new Set(yearPaiements.map((p) => p.client)).size,
+      prestationsEncaissees: encaissedPrestations.length,
+      prestationsRealisees: yearPrestations.length,
+      paiementsEncaisses: yearPaiements.length,
+    },
+    months: monthNames.map((label, i) => {
+      const monthKey = String(i + 1).padStart(2, '0');
+      return { label, encaissements: revenueByMonth[monthKey] || 0, depenses: expensesByMonth[monthKey] || 0 };
+    }),
+    quarters: quarterNames.map((label, q) => {
+      let encaissements = 0;
+      let expenses = 0;
+      for (let m = 1; m <= 3; m++) {
+        const monthKey = String(q * 3 + m).padStart(2, '0');
+        encaissements += revenueByMonth[monthKey] || 0;
+        expenses += expensesByMonth[monthKey] || 0;
+      }
+      return { label, encaissements, depenses: expenses };
+    }),
+    byClient: allClients.map(([label, montant]) => ({ label, montant })),
+    byType: Object.entries(revenueByType)
+      .sort(([, a], [, b]) => b - a)
+      .map(([label, montant]) => ({ label, montant })),
+    byMethod: Object.entries(revenueByMethod)
+      .sort(([, a], [, b]) => b - a)
+      .map(([method, montant]) => ({
+        label: method.charAt(0).toUpperCase() + method.slice(1),
+        montant,
+      })),
+    prestations: encaissedPrestations
+      .sort((a, b) => a.date_encaissement.localeCompare(b.date_encaissement))
+      .map((p) => ({
+        datePrestation: p.date,
+        client: p.nom_client,
+        type: p.type_prestation,
+        montant: Number(p.montant) || 0,
+        dateEncaissement: p.date_encaissement,
+      })),
+    paiements: yearPaiements
+      .sort((a, b) => (a.date_encaissement || '').localeCompare(b.date_encaissement || ''))
+      .map((p) => ({
+        dateEncaissement: p.date_encaissement || '',
+        client: p.client,
+        reference: p.reference,
+        montant: Number(p.total) || 0,
+        mode: p.mode_encaissement || 'Non spécifié',
+      })),
+    accounts,
+    notes: [
+      `Ce rapport couvre la période du 01/01/${year} au 31/12/${year}`,
+      `Seuls les paiements effectivement encaissés sont comptabilisés dans le chiffre d'affaires`,
+      `Les prestations associatives ne génèrent pas de revenu et ne sont pas incluses dans le chiffre d'affaires`,
+      `Les prestations associatives créditent le compte du client associé`,
+      `L'état des comptes présente pour chaque compte le solde au 01/01/${year}, les mouvements de l'année et le solde au 31/12/${year} ; les opérations postérieures au 31/12/${year} sont exclues`,
+      `Les dépenses et le bénéfice par mois et par trimestre ne comptabilisent que les dépenses du compte personnel (${MON_COMPTE})`,
+      `Tous les totaux (par mois, par client, par type, par mode, prestations, paiements) correspondent au chiffre d'affaires encaissé`,
+      `Montants en EUR`,
+      `Rapport généré le ${formatDateForDisplay(generatedOn)}`,
+    ],
+  };
 }
 
-export async function generateTaxReport(
-  year: number,
-  prestations: Prestation[],
-  paiements: Paiement[],
-  clients: Client[],
-  typesPrestations: { nom: string; montant_suggere: number }[],
-  depenses: Depense[]
-): Promise<string> {
-  console.log(`Generating tax report for year ${year}`);
-  const reportText = buildTaxReportText(year, prestations, paiements, clients, typesPrestations, depenses);
+/**
+ * Render the annual tax report as a standalone printable HTML document.
+ */
+export function renderTaxReportHtml(data: TaxReportData): string {
+  const { year } = data;
+  const money = (n: number) => formatCurrency(n);
+  const date = (iso: string) => formatDateForDisplay(iso);
+  const esc = escapeHtml;
 
-  // Build HTML string with monospace styling for perfect column alignment
-  const htmlContent = `<!DOCTYPE html>
+  const numCell = (value: string, extra = '') =>
+    `<td class="num"${extra}>${value}</td>`;
+
+  const mathTable = (rows: { label: string; encaissements: number; depenses: number }[], labelHeader: string) => `
+    <table>
+      <thead><tr><th>${esc(labelHeader)}</th><th class="num">Encaissements</th><th class="num">Dépenses</th><th class="num">Bénéfice</th></tr></thead>
+      <tbody>
+        ${rows.map((r) => {
+          const net = r.encaissements - r.depenses;
+          return `<tr><td>${esc(r.label)}</td>${numCell(money(r.encaissements))}${numCell(money(r.depenses))}<td class="num${net < 0 ? ' negative' : ''}">${money(net)}</td></tr>`;
+        }).join('')}
+      </tbody>
+      <tfoot><tr><td>TOTAL</td>${numCell(money(rows.reduce((s, r) => s + r.encaissements, 0)))}${numCell(money(rows.reduce((s, r) => s + r.depenses, 0)))}${numCell(money(rows.reduce((s, r) => s + r.encaissements - r.depenses, 0)))}</tr></tfoot>
+    </table>`;
+
+  const labelAmountTable = (rows: { label: string; montant: number }[], labelHeader: string) => `
+    <table>
+      <thead><tr><th>${esc(labelHeader)}</th><th class="num">Encaissements</th></tr></thead>
+      <tbody>
+        ${rows.map((r) => `<tr><td>${esc(r.label)}</td>${numCell(money(r.montant))}</tr>`).join('')}
+      </tbody>
+      <tfoot><tr><td>TOTAL</td>${numCell(money(rows.reduce((s, r) => s + r.montant, 0)))}</tr></tfoot>
+    </table>`;
+
+  const balanceCell = (amount: number, bold: boolean) =>
+    `<td colspan="2" class="num${bold ? ' total-row' : ''}">${money(amount)}</td>`;
+
+  const accountTable = (account: TaxReportAccount) => {
+    const creditTotal = account.movements.reduce((s, m) => s + m.credit, 0);
+    const debitTotal = account.movements.reduce((s, m) => s + m.debit, 0);
+    return `
+    <h3>${esc(account.nom)}</h3>
+    <table>
+      <thead><tr><th>Date</th><th>Nature</th><th>Libellé</th><th class="num">Crédit</th><th class="num">Débit</th></tr></thead>
+      <tbody>
+        <tr class="total-row"><td class="num">${`01/01/${year}`}</td><td colspan="2">Solde au 01/01/${year}</td>${balanceCell(account.opening, true)}</tr>
+        ${account.movements.length === 0
+          ? `<tr><td class="num"></td><td colspan="2">Aucun mouvement en ${year}</td><td colspan="2" class="num"></td></tr>`
+          : account.movements.map((m) => `<tr><td class="num">${date(m.date)}</td><td>${esc(m.nature)}</td><td class="preline">${esc(m.libelle)}</td><td class="num">${m.credit ? money(m.credit) : ''}</td><td class="num">${m.debit ? money(m.debit) : ''}</td></tr>`).join('')}
+        <tr class="total-row"><td class="num"></td><td colspan="2">Total des mouvements</td><td class="num">${money(creditTotal)}</td><td class="num">${money(debitTotal)}</td></tr>
+        <tr class="total-row"><td class="num">${`31/12/${year}`}</td><td colspan="2">Solde au 31/12/${year}</td>${balanceCell(account.closing, true)}</tr>
+      </tbody>
+    </table>`;
+  };
+
+  return `<!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
   <title>Rapport Fiscal ${year} - JiCompta</title>
   <style>
-    @media print {
-      .no-print { display: none !important; }
-      body { background: #fff; padding: 0; }
-      .container { border: none; box-shadow: none; padding: 0; max-width: 100%; }
-    }
+    @page { size: A4; margin: 15mm; }
+    * { box-sizing: border-box; }
     body {
-      font-family: 'Courier New', Courier, monospace;
+      font-family: system-ui, -apple-system, sans-serif;
       font-size: 13px;
       line-height: 1.5;
       color: #111827;
@@ -722,47 +709,124 @@ export async function generateTaxReport(
       box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
       border: 1px solid #e5e7eb;
     }
-    .header-bar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 24px;
-      padding-bottom: 16px;
-      border-bottom: 2px solid #e5e7eb;
-    }
-    .btn {
-      background-color: #2563eb;
-      color: #ffffff;
-      border: none;
-      padding: 8px 16px;
-      border-radius: 6px;
-      font-family: system-ui, -apple-system, sans-serif;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-    }
-    .btn:hover {
-      background-color: #1d4ed8;
-    }
-    pre {
-      font-family: 'Courier New', Courier, monospace;
-      font-size: 13px;
-      white-space: pre;
-      margin: 0;
-      overflow-x: auto;
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .subtitle { color: #6b7280; margin: 0 0 24px; }
+    h2 { font-size: 16px; margin: 28px 0 8px; border-bottom: 1px solid #e5e7eb; padding-bottom: 4px; }
+    h3 { font-size: 14px; margin: 20px 0 6px; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+    th, td { border: 1px solid #e5e7eb; padding: 5px 8px; text-align: left; vertical-align: top; }
+    th { background: #f9fafb; font-weight: 600; }
+    tbody tr:nth-child(even) { background: #fafafa; }
+    tfoot td { font-weight: 700; background: #f3f4f6; }
+    .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    td.preline { white-space: pre-line; }
+    .negative { color: #dc2626; }
+    .total-row td { font-weight: 700; }
+    .note { color: #6b7280; font-size: 12px; }
+    @media print {
+      body { background: #fff; padding: 0; font-size: 11px; }
+      .container { border: none; box-shadow: none; padding: 0; max-width: 100%; }
+      thead { display: table-header-group; }
+      tfoot { display: table-row-group; }
+      tr { break-inside: avoid; }
+      h2, h3 { break-after: avoid; }
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     }
   </style>
 </head>
 <body>
   <div class="container">
-    <div class="header-bar no-print">
-      <strong style="font-family: system-ui, sans-serif; font-size: 16px;">JiCompta — Rapport Fiscal ${year}</strong>
-      <button class="btn" onclick="window.print()">🖨️ Imprimer / Sauvegarder en PDF</button>
-    </div>
-    <pre>${escapeHtml(reportText)}</pre>
+    <h1>Rapport fiscal ${year}</h1>
+    <p class="subtitle">Période du 01/01/${year} au 31/12/${year} — généré le ${date(data.generatedOn)}</p>
+
+    <section>
+      <h2>Résumé de l'année ${year}</h2>
+      <table>
+        <tbody>
+          <tr><td>Chiffre d'affaires encaissé</td>${numCell(money(data.summary.chiffreAffaires))}</tr>
+          <tr><td>Nombre de clients ayant payé en ${year}</td>${numCell(String(data.summary.clientsAyantPaye))}</tr>
+          <tr><td>Nombre de prestations encaissées</td>${numCell(String(data.summary.prestationsEncaissees))}</tr>
+          <tr><td>Nombre de prestations réalisées en ${year}</td>${numCell(String(data.summary.prestationsRealisees))}</tr>
+          <tr><td>Nombre de paiements encaissés</td>${numCell(String(data.summary.paiementsEncaisses))}</tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>Encaissements, dépenses et bénéfice par mois</h2>
+      ${mathTable(data.months, 'Mois')}
+    </section>
+
+    <section>
+      <h2>Encaissements, dépenses et bénéfice par trimestre</h2>
+      ${mathTable(data.quarters, 'Trimestre')}
+    </section>
+
+    <section>
+      <h2>Encaissements par client</h2>
+      ${labelAmountTable(data.byClient, 'Client')}
+    </section>
+
+    <section>
+      <h2>Encaissements par type de prestation</h2>
+      ${labelAmountTable(data.byType, 'Type de prestation')}
+    </section>
+
+    <section>
+      <h2>Encaissements par mode de paiement</h2>
+      ${labelAmountTable(data.byMethod, 'Mode de paiement')}
+    </section>
+
+    <section>
+      <h2>Détail des prestations encaissées</h2>
+      <p class="note">Les prestations sont rattachées à l'année de leur encaissement ; certaines peuvent dater de l'année précédente.</p>
+      <table>
+        <thead><tr><th>Date de prestation</th><th>Client</th><th>Type de prestation</th><th class="num">Montant</th><th>Encaissé le</th></tr></thead>
+        <tbody>
+          ${data.prestations.map((p) => `<tr><td class="num">${date(p.datePrestation)}</td><td class="preline">${esc(p.client)}</td><td class="preline">${esc(p.type)}</td>${numCell(money(p.montant))}<td class="num">${date(p.dateEncaissement)}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr><td colspan="3">TOTAL</td>${numCell(money(data.prestations.reduce((s, p) => s + p.montant, 0)))}<td></td></tr></tfoot>
+      </table>
+    </section>
+
+    <section>
+      <h2>Détail des paiements encaissés</h2>
+      <table>
+        <thead><tr><th>Date d'encaissement</th><th>Client</th><th>Référence</th><th class="num">Montant</th><th>Mode</th></tr></thead>
+        <tbody>
+          ${data.paiements.map((p) => `<tr><td class="num">${date(p.dateEncaissement)}</td><td class="preline">${esc(p.client)}</td><td>${esc(p.reference)}</td>${numCell(money(p.montant))}<td class="preline">${esc(p.mode)}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr><td colspan="3">TOTAL</td>${numCell(money(data.paiements.reduce((s, p) => s + p.montant, 0)))}<td></td></tr></tfoot>
+      </table>
+    </section>
+
+    <section>
+      <h2>État des comptes au 31/12/${year}</h2>
+      ${data.accounts.map(accountTable).join('')}
+    </section>
+
+    <section>
+      <h2>Notes importantes</h2>
+      <ul>
+        ${data.notes.map((n) => `<li>${esc(n)}</li>`).join('')}
+      </ul>
+    </section>
   </div>
 </body>
 </html>`;
+}
+
+export async function generateTaxReport(
+  year: number,
+  prestations: Prestation[],
+  paiements: Paiement[],
+  clients: Client[],
+  typesPrestations: { nom: string; montant_suggere: number }[],
+  depenses: Depense[]
+): Promise<string> {
+  console.log(`Generating tax report for year ${year}`);
+  const data = computeTaxReport(year, prestations, paiements, clients, typesPrestations, depenses);
+  const htmlContent = renderTaxReportHtml(data);
 
   // Open in a new browser tab via Blob URL
   if (typeof window !== 'undefined' && typeof window.URL !== 'undefined') {
