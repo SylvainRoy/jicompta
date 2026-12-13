@@ -19,6 +19,7 @@ import {
   getDepenses,
   addDepense,
   logAudit,
+  runDatabaseAudit,
   clearColumnMapCache,
 } from '@/services/googleSheets'
 
@@ -484,6 +485,57 @@ describe('googleSheets service', () => {
         erreurs: ['Client "Inconnu" n\'existe pas'],
         avertissements: ['Email "bad-email" invalide'],
       }))
+    })
+
+    it('uses the "Audit automatique (mode sécurisé)" label when automatique is set', async () => {
+      const capturedBodies: any[] = []
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
+          const path = decodeURIComponent(new URL(request.url).pathname)
+          if (path.includes('Journal')) {
+            return HttpResponse.json({
+              values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']]
+            })
+          }
+        }),
+        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
+          const path = decodeURIComponent(new URL(request.url).pathname)
+          if (path.includes('Journal')) {
+            capturedBodies.push(await request.json())
+            return HttpResponse.json({ updates: { updatedRows: 1 } })
+          }
+        })
+      )
+
+      await logAudit([
+        { severity: 'erreur', categorie: 'Références croisées', message: 'Prestation orpheline' },
+      ], undefined, { automatique: true })
+
+      expect(capturedBodies).toHaveLength(1)
+      const values = capturedBodies[0].values[0]
+      expect(values).toContain('AUDIT')
+      expect(values).toContain('Audit automatique (mode sécurisé) : 1 erreur(s) et 0 avertissement(s) détecté(s)')
+    })
+  })
+
+  // ==================== runDatabaseAudit ====================
+
+  describe('runDatabaseAudit', () => {
+    it('returns a report when all sheets are readable', async () => {
+      const report = await runDatabaseAudit()
+      expect(report).toBeDefined()
+      expect(report.errorCount).toBeGreaterThanOrEqual(0)
+      expect(report.totalChecks).toBeGreaterThan(0)
+      expect(Array.isArray(report.issues)).toBe(true)
+    })
+
+    it('throws when one sheet cannot be read', async () => {
+      server.use(
+        sheetsGetHandler({
+          Depense: () => new HttpResponse(null, { status: 500 }),
+        })
+      )
+      await expect(runDatabaseAudit()).rejects.toThrow(/Lecture des données impossible/)
     })
   })
 

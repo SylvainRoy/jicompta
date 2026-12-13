@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { renderHook, waitFor, act } from '@testing-library/react'
+import { renderHook, waitFor, act, screen } from '@testing-library/react'
 import React from 'react'
 import { DataProvider, useData } from '@/contexts/DataContext'
 import * as sheetsService from '@/services/googleSheets'
@@ -146,6 +146,16 @@ function setupDefaultMocks() {
   mockSheets.deleteDepense.mockResolvedValue(undefined)
 
   mockSetup.runMigrations.mockResolvedValue(undefined)
+  mockSetup.getSafeMode.mockResolvedValue(true)
+  mockSheets.runDatabaseAudit.mockResolvedValue({
+    issues: [],
+    categories: [],
+    totalChecks: 10,
+    passedChecks: 10,
+    errorCount: 0,
+    warningCount: 0,
+  })
+  mockSheets.logAudit.mockResolvedValue(undefined)
 
   mockDocs.generateFacture.mockResolvedValue('https://drive.google.com/file/new-facture')
   mockDocs.generateRecu.mockResolvedValue('https://drive.google.com/file/new-recu')
@@ -727,6 +737,171 @@ describe('DataContext', () => {
       const monCompte = result.current.comptes.find(c => c.nom === 'Mon compte')
       expect(monCompte!.depenses).toHaveLength(1)
       expect(monCompte!.depenses![0].description).toBe('Fournitures de bureau')
+    })
+  })
+
+  // ==================== Mode sécurisé ====================
+
+  describe('safe mode', () => {
+    const cleanReport = {
+      issues: [],
+      categories: [],
+      totalChecks: 10,
+      passedChecks: 10,
+      errorCount: 0,
+      warningCount: 0,
+    }
+    const errorReport = {
+      ...cleanReport,
+      errorCount: 1,
+      issues: [{ severity: 'erreur' as const, categorie: 'Références croisées', message: 'Prestation orpheline' }],
+    }
+    const warningsReport = {
+      ...cleanReport,
+      warningCount: 1,
+      issues: [{ severity: 'avertissement' as const, categorie: 'Formats', message: 'Email invalide' }],
+    }
+
+    it('reads the safeMode flag from getSafeMode on load', async () => {
+      const { result } = await renderDataHook()
+      expect(result.current.safeMode).toBe(true)
+      expect(mockSetup.getSafeMode).toHaveBeenCalledWith('mock-spreadsheet-id')
+    })
+
+    it('reads safeMode=false from getSafeMode', async () => {
+      mockSetup.getSafeMode.mockResolvedValue(false)
+      const { result } = await renderDataHook()
+      expect(result.current.safeMode).toBe(false)
+    })
+
+    it('does not run an audit during refreshAll', async () => {
+      await renderDataHook()
+      expect(mockSheets.runDatabaseAudit).not.toHaveBeenCalled()
+    })
+
+    it('runs the audit after addPrestation', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
+    })
+
+    it('runs the audit after deletePaiement', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.deletePaiement(0)
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
+    })
+
+    it('runs the audit after generateFactureForPaiement', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.generateFactureForPaiement(0)
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
+    })
+
+    it('runs the audit even when the mutation fails', async () => {
+      mockSheets.addPrestation.mockRejectedValueOnce(new Error('sheet write failed'))
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(result.current.addPrestation(mockPrestations[0])).rejects.toThrow()
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
+    })
+
+    it('does not run the audit when safe mode is off', async () => {
+      mockSetup.getSafeMode.mockResolvedValue(false)
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(mockSheets.runDatabaseAudit).not.toHaveBeenCalled()
+    })
+
+    it('shows the blocking alert and logs an AUDIT entry when errors are found', async () => {
+      mockSheets.runDatabaseAudit.mockResolvedValue(errorReport)
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await waitFor(() =>
+        expect(screen.getByText(/Contactez immédiatement le support/)).toBeInTheDocument()
+      )
+      expect(mockSheets.logAudit).toHaveBeenCalledWith(errorReport, undefined, { automatique: true })
+    })
+
+    it('does not alert nor log when the report only has warnings', async () => {
+      mockSheets.runDatabaseAudit.mockResolvedValue(warningsReport)
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
+      await act(async () => { await Promise.resolve() })
+      expect(screen.queryByText(/Contactez immédiatement le support/)).not.toBeInTheDocument()
+      expect(mockSheets.logAudit).not.toHaveBeenCalled()
+    })
+
+    it('notifies an error (without popup) when the audit itself fails', async () => {
+      mockSheets.runDatabaseAudit.mockRejectedValue(new Error('audit blew up'))
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await waitFor(() =>
+        expect(mockNotifyError).toHaveBeenCalledWith(
+          'Mode sécurisé : impossible de vérifier la cohérence de la base de données.'
+        )
+      )
+      expect(screen.queryByText(/Contactez immédiatement le support/)).not.toBeInTheDocument()
+    })
+
+    it('coalesces concurrent mutations into at most one extra audit run', async () => {
+      let resolveAudit: (r: typeof cleanReport) => void = () => {}
+      mockSheets.runDatabaseAudit
+        .mockImplementationOnce(
+          () => new Promise((resolve) => { resolveAudit = resolve })
+        )
+        .mockResolvedValue(cleanReport)
+
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        await result.current.addDepense(mockDepenses[0])
+        await result.current.addDepense(mockDepenses[0])
+        await result.current.addDepense(mockDepenses[0])
+      })
+      expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1)
+
+      await act(async () => { resolveAudit(cleanReport) })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(2))
+    })
+
+    it('setSafeMode persists the flag and updates state', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.setSafeMode(false)
+      })
+      expect(mockSetup.setSafeMode).toHaveBeenCalledWith('mock-spreadsheet-id', false)
+      expect(result.current.safeMode).toBe(false)
+    })
+
+    it('setSafeMode keeps the previous value on failure', async () => {
+      mockSetup.setSafeMode.mockRejectedValue(new Error('write failed'))
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await expect(result.current.setSafeMode(false)).rejects.toThrow()
+      })
+      expect(result.current.safeMode).toBe(true)
+      expect(mockNotifyError).toHaveBeenCalledWith('Impossible de modifier le mode sécurisé')
     })
   })
 })

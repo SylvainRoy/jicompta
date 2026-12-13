@@ -12,17 +12,15 @@ import {
   restoreFromBackup, deleteBackup, LATEST_SCHEMA_VERSION, getEnvironment, loadRepositories, removeRepository,
   type Backup, type SetupConfig,
 } from '@/services/googleSetup';
-import {
-  getClients, getTypesPrestations, getPrestations, getPaiements, getDepenses, logAudit,
-} from '@/services/googleSheets';
-import { auditDatabaseReport, openAuditReportInNewTab, type AuditReport } from '@/utils/auditDatabase';
+import { runDatabaseAudit, logAudit } from '@/services/googleSheets';
+import { openAuditReportInNewTab, type AuditReport } from '@/utils/auditDatabase';
 import Button from '@/components/common/Button';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
 
 export default function Settings() {
   const { config, isConfigured, saveConfig } = useConfig();
   const { success, error: notifyError, warning, info } = useNotification();
-  const { refreshAll } = useData();
+  const { refreshAll, safeMode, setSafeMode, auditAfterChange } = useData();
   const [backups, setBackups] = useState<Backup[]>([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState(false);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
@@ -34,6 +32,7 @@ export default function Settings() {
   // Database audit
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
+  const [isSavingSafeMode, setIsSavingSafeMode] = useState(false);
 
   // Repository management
   const [repositories, setRepositories] = useState<SetupConfig[]>([]);
@@ -101,6 +100,7 @@ export default function Settings() {
       success('Sauvegarde restaurée avec succès!');
       setShowRestoreConfirm(null);
       await refreshAll();
+      auditAfterChange();
     } catch (error) {
       console.error('Failed to restore backup:', error);
       notifyError('Échec de la restauration');
@@ -144,21 +144,7 @@ export default function Settings() {
     setIsAuditing(true);
     try {
       info('Audit de la base de données en cours...');
-      const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
-        getClients(),
-        getTypesPrestations(),
-        getPrestations(),
-        getPaiements(),
-        getDepenses(),
-      ]);
-
-      const report = auditDatabaseReport({
-        clients: clientsRes.data,
-        typesPrestations: typesRes.data,
-        prestations: prestationsRes.data,
-        paiements: paiementsRes.data,
-        depenses: depensesRes.data,
-      });
+      const report = await runDatabaseAudit();
 
       setAuditReport(report);
       if (report.issues.length === 0) {
@@ -665,6 +651,46 @@ export default function Settings() {
               >
                 {isAuditing ? 'Génération...' : '🔍 Auditer le dépôt'}
               </Button>
+            </div>
+
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <label htmlFor="safe-mode" className="text-sm font-medium text-gray-900">
+                  Mode sécurisé
+                </label>
+                <p className="text-xs text-gray-500 mt-1 max-w-xl">
+                  Lorsqu'il est activé, un audit de la base de données est lancé automatiquement après chaque modification. En cas d'incohérence, une alerte vous demande de contacter le support. Ce réglage est enregistré dans le dépôt et s'applique à tous les appareils.
+                </p>
+              </div>
+              <label className={`relative inline-flex flex-shrink-0 ${isSavingSafeMode ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+                <input
+                  id="safe-mode"
+                  type="checkbox"
+                  role="switch"
+                  aria-label="Mode sécurisé"
+                  checked={safeMode}
+                  disabled={isSavingSafeMode}
+                  onChange={async () => {
+                    setIsSavingSafeMode(true);
+                    try {
+                      await setSafeMode(!safeMode);
+                    } catch {
+                      // Error already notified by the context
+                    } finally {
+                      setIsSavingSafeMode(false);
+                    }
+                  }}
+                  className="sr-only peer"
+                />
+                <span
+                  aria-hidden="true"
+                  className={`h-6 w-11 rounded-full transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500 peer-focus-visible:ring-offset-2 ${safeMode ? 'bg-blue-600' : 'bg-gray-300'}`}
+                />
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-1 top-1 h-4 w-4 rounded-full bg-white transition-transform ${safeMode ? 'translate-x-5' : ''}`}
+                />
+              </label>
             </div>
 
             <p className="text-sm text-gray-600 mb-4">

@@ -18,6 +18,7 @@ import type {
   JournalLogEntry,
   GoogleSheetsResponse,
 } from '@/types';
+import { auditDatabaseReport } from '@/utils/auditDatabase';
 import type { AuditIssue, AuditReport } from '@/utils/auditDatabase';
 
 const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -403,7 +404,8 @@ export async function getJournal(): Promise<GoogleSheetsResponse<JournalLogEntry
  */
 export async function logAudit(
   input: AuditIssue[] | AuditReport | number,
-  nbAvertissementsParam?: number
+  nbAvertissementsParam?: number,
+  options?: { automatique?: boolean }
 ): Promise<void> {
   let nbErreurs = 0;
   let nbAvertissements = 0;
@@ -424,9 +426,12 @@ export async function logAudit(
     avertissementsList = avertissements.map((i) => i.message);
   }
 
+  const auditLabel = options?.automatique
+    ? 'Audit automatique (mode sécurisé)'
+    : 'Audit de la base de données';
   const description = nbErreurs === 0 && nbAvertissements === 0
-    ? "Audit de la base de données : aucune incohérence détectée"
-    : `Audit de la base de données : ${nbErreurs} erreur(s) et ${nbAvertissements} avertissement(s) détecté(s)`;
+    ? `${auditLabel} : aucune incohérence détectée`
+    : `${auditLabel} : ${nbErreurs} erreur(s) et ${nbAvertissements} avertissement(s) détecté(s)`;
 
   const apresData: Record<string, unknown> = {};
 
@@ -451,6 +456,33 @@ export async function logAudit(
     description,
     avant: null,
     apres: apresData,
+  });
+}
+
+/**
+ * Read all sheets and run the database audit on the fresh data.
+ * Throws if any sheet cannot be read (auditing partial data would be wrong).
+ */
+export async function runDatabaseAudit(): Promise<AuditReport> {
+  const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
+    getClients(),
+    getTypesPrestations(),
+    getPrestations(),
+    getPaiements(),
+    getDepenses(),
+  ]);
+
+  const error = clientsRes.error || typesRes.error || prestationsRes.error || paiementsRes.error || depensesRes.error;
+  if (error) {
+    throw new Error(`Lecture des données impossible : ${error}`);
+  }
+
+  return auditDatabaseReport({
+    clients: clientsRes.data,
+    typesPrestations: typesRes.data,
+    prestations: prestationsRes.data,
+    paiements: paiementsRes.data,
+    depenses: depensesRes.data,
   });
 }
 

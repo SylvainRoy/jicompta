@@ -16,6 +16,8 @@ import {
   deleteBackup,
   runMigrations,
   getEnvironment,
+  getSafeMode,
+  setSafeMode,
   verifyEnvironmentAccess,
   clearEnvironmentCache,
   PRODUCTION_DOMAIN,
@@ -444,6 +446,97 @@ describe('googleSetup service', () => {
         })
       )
       await expect(verifyEnvironmentAccess('test-sheet', 'localhost')).resolves.not.toThrow()
+    })
+  })
+
+  // ==================== getSafeMode / setSafeMode ====================
+
+  describe('getSafeMode', () => {
+    const metaHandler = (values: unknown[][]) =>
+      http.get(`${SHEETS_BASE}/:id/values/:range*`, () => HttpResponse.json({ values }))
+
+    it('returns true when the safe_mode key is missing', async () => {
+      server.use(metaHandler([['key', 'value'], ['schema_version', '5'], ['environment', 'production']]))
+      expect(await getSafeMode('test-sheet')).toBe(true)
+    })
+
+    it('returns false when safe_mode is FALSE', async () => {
+      server.use(metaHandler([['safe_mode', 'FALSE']]))
+      expect(await getSafeMode('test-sheet')).toBe(false)
+    })
+
+    it('returns false for " false " (case/whitespace tolerant)', async () => {
+      server.use(metaHandler([['safe_mode', ' false ']]))
+      expect(await getSafeMode('test-sheet')).toBe(false)
+    })
+
+    it('returns true when safe_mode is TRUE', async () => {
+      server.use(metaHandler([['safe_mode', 'TRUE']]))
+      expect(await getSafeMode('test-sheet')).toBe(true)
+    })
+
+    it('returns true on request error (safe default)', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => HttpResponse.error())
+      )
+      expect(await getSafeMode('test-sheet')).toBe(true)
+    })
+  })
+
+  describe('setSafeMode', () => {
+    const metaExists = () =>
+      http.get(`${SHEETS_BASE}/:id`, () =>
+        HttpResponse.json({ sheets: [{ properties: { title: '_Meta' } }] })
+      )
+
+    it('updates the existing safe_mode row', async () => {
+      const puts: { path: string; body: any }[] = []
+      server.use(
+        metaExists(),
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () =>
+          HttpResponse.json({
+            values: [['key', 'value'], ['schema_version', '5'], ['environment', 'production'], ['safe_mode', 'TRUE']],
+          })
+        ),
+        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
+          puts.push({
+            path: decodeURIComponent(new URL(request.url).pathname),
+            body: await request.json(),
+          })
+          return HttpResponse.json({ updatedRows: 1 })
+        })
+      )
+
+      await setSafeMode('test-sheet', false)
+
+      expect(puts).toHaveLength(1)
+      expect(puts[0].path).toContain('_Meta!B4')
+      expect(puts[0].body.values).toEqual([['FALSE']])
+    })
+
+    it('appends safe_mode after the last row when the key is missing', async () => {
+      const puts: { path: string; body: any }[] = []
+      server.use(
+        metaExists(),
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () =>
+          HttpResponse.json({
+            values: [['key', 'value'], ['schema_version', '5'], ['environment', 'production']],
+          })
+        ),
+        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
+          puts.push({
+            path: decodeURIComponent(new URL(request.url).pathname),
+            body: await request.json(),
+          })
+          return HttpResponse.json({ updatedRows: 1 })
+        })
+      )
+
+      await setSafeMode('test-sheet', false)
+
+      expect(puts).toHaveLength(1)
+      expect(puts[0].path).toContain('_Meta!A4:B4')
+      expect(puts[0].body.values).toEqual([['safe_mode', 'FALSE']])
     })
   })
 

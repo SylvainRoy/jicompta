@@ -715,6 +715,47 @@ export async function getEnvironment(spreadsheetId: string): Promise<string> {
   }
 }
 
+/**
+ * Read the safe mode flag from the _Meta sheet.
+ * Defaults to true (ON) when the key is missing or on error.
+ */
+export async function getSafeMode(spreadsheetId: string): Promise<boolean> {
+  try {
+    const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B')}`);
+    const rows = response.values || [];
+    for (const row of rows) {
+      if (String(row[0] || '').trim().toLowerCase() === 'safe_mode') {
+        return String(row[1] || '').trim().toUpperCase() !== 'FALSE';
+      }
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Write the safe mode flag to the _Meta sheet (shared across devices).
+ */
+export async function setSafeMode(spreadsheetId: string, enabled: boolean): Promise<void> {
+  await ensureMetaSheet(spreadsheetId);
+  const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B')}`);
+  const rows = response.values || [];
+  const value = enabled ? 'TRUE' : 'FALSE';
+  for (let i = 0; i < rows.length; i++) {
+    if (String(rows[i][0] || '').trim().toLowerCase() === 'safe_mode') {
+      await sheetsRequest(`/${spreadsheetId}/values/_Meta!B${i + 1}?valueInputOption=RAW`, 'PUT', {
+        values: [[value]],
+      });
+      return;
+    }
+  }
+  const nextRow = rows.length + 1;
+  await sheetsRequest(`/${spreadsheetId}/values/_Meta!A${nextRow}:B${nextRow}?valueInputOption=RAW`, 'PUT', {
+    values: [['safe_mode', value]],
+  });
+}
+
 export const PRODUCTION_DOMAIN = 'jicompta.web.app';
 
 /**

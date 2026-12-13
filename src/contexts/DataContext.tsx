@@ -13,6 +13,8 @@ import { MON_COMPTE } from '@/constants';
 import { useAuth } from './AuthContext';
 import { useConfig } from './ConfigContext';
 import { useNotification } from './NotificationContext';
+import SafeModeAlertModal from '@/components/common/SafeModeAlertModal';
+import type { AuditReport } from '@/utils/auditDatabase';
 
 interface DataState {
   clients: Client[];
@@ -61,6 +63,11 @@ interface DataContextValue extends DataState {
   // Comptes
   comptes: Compte[];
 
+  // Mode sécurisé
+  safeMode: boolean;
+  setSafeMode: (enabled: boolean) => Promise<void>;
+  auditAfterChange: () => void;
+
   // Global
   refreshAll: () => Promise<void>;
 }
@@ -76,6 +83,11 @@ export function DataProvider({ children }: DataProviderProps) {
   const { isConfigured, config } = useConfig();
   const { error: notifyError, success: notifySuccess } = useNotification();
   const migrationsRunFor = useRef<string | null>(null);
+  const [safeMode, setSafeModeState] = useState<boolean>(true);
+  const safeModeRef = useRef<boolean>(true);
+  const [safeModeAlert, setSafeModeAlert] = useState<AuditReport | null>(null);
+  const auditInFlightRef = useRef<boolean>(false);
+  const auditPendingRef = useRef<boolean>(false);
 
   const [state, setState] = useState<DataState>({
     clients: [],
@@ -116,13 +128,21 @@ export function DataProvider({ children }: DataProviderProps) {
       }
       await runMigrationsIfNeeded();
 
-      const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
+      const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes, safeModeValue] = await Promise.all([
         sheetsService.getClients(),
         sheetsService.getTypesPrestations(),
         sheetsService.getPrestations(),
         sheetsService.getPaiements(),
         sheetsService.getDepenses(),
+        config?.spreadsheetId
+          ? setupService.getSafeMode(config.spreadsheetId)
+          : Promise.resolve(safeModeRef.current),
       ]);
+
+      if (config?.spreadsheetId) {
+        setSafeModeState(safeModeValue);
+        safeModeRef.current = safeModeValue;
+      }
 
       setState({
         clients: clientsRes.data,
@@ -146,7 +166,53 @@ export function DataProvider({ children }: DataProviderProps) {
       });
       notifyError(message);
     }
-  }, [notifyError, runMigrationsIfNeeded]);
+  }, [notifyError, runMigrationsIfNeeded, config]);
+
+  // ==================== MODE SECURISE ====================
+
+  const setSafeMode = useCallback(async (enabled: boolean) => {
+    if (!config?.spreadsheetId) return;
+    try {
+      await setupService.setSafeMode(config.spreadsheetId, enabled);
+      setSafeModeState(enabled);
+      safeModeRef.current = enabled;
+      notifySuccess(enabled ? 'Mode sécurisé activé' : 'Mode sécurisé désactivé');
+    } catch (error) {
+      notifyError('Impossible de modifier le mode sécurisé');
+      throw error;
+    }
+  }, [config, notifyError, notifySuccess]);
+
+  // Runs the database audit on fresh sheet data after a mutation, when safe
+  // mode is enabled. Coalesced: concurrent calls trigger at most one extra run.
+  const auditAfterChange = useCallback(() => {
+    if (!safeModeRef.current) return;
+    if (auditInFlightRef.current) {
+      auditPendingRef.current = true;
+      return;
+    }
+    auditInFlightRef.current = true;
+    void (async () => {
+      try {
+        do {
+          auditPendingRef.current = false;
+          if (!safeModeRef.current) break;
+          try {
+            const report = await sheetsService.runDatabaseAudit();
+            if (report.errorCount > 0) {
+              setSafeModeAlert(report);
+              await sheetsService.logAudit(report, undefined, { automatique: true });
+            }
+          } catch (error) {
+            console.error('Safe mode audit failed:', error);
+            notifyError('Mode sécurisé : impossible de vérifier la cohérence de la base de données.');
+          }
+        } while (auditPendingRef.current);
+      } finally {
+        auditInFlightRef.current = false;
+      }
+    })();
+  }, [notifyError]);
 
   // Load all data when authenticated and configured
   useEffect(() => {
@@ -201,8 +267,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to add client';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [refreshClients, notifyError, notifySuccess]);
+  }, [refreshClients, notifyError, notifySuccess, auditAfterChange]);
 
   const updateClient = useCallback(async (index: number, client: Client) => {
     try {
@@ -217,8 +285,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to update client';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.clients, refreshClients, notifyError, notifySuccess]);
+  }, [state.clients, refreshClients, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteClient = useCallback(async (index: number) => {
     try {
@@ -249,8 +319,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to delete client';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.clients, state.prestations, state.paiements, state.depenses, refreshClients, notifyError, notifySuccess]);
+  }, [state.clients, state.prestations, state.paiements, state.depenses, refreshClients, notifyError, notifySuccess, auditAfterChange]);
 
   const getClientByName = useCallback((name: string) => {
     return state.clients.find(c => c.nom === name);
@@ -288,8 +360,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to add type';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [refreshTypesPrestations, notifyError, notifySuccess]);
+  }, [refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const updateTypePrestation = useCallback(async (index: number, type: TypePrestation) => {
     try {
@@ -304,8 +378,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to update type';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess]);
+  }, [state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteTypePrestation = useCallback(async (index: number) => {
     try {
@@ -328,8 +404,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to delete type';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.typesPrestations, state.prestations, refreshTypesPrestations, notifyError, notifySuccess]);
+  }, [state.typesPrestations, state.prestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== PRESTATIONS ====================
 
@@ -363,8 +441,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to add prestation';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [refreshPrestations, notifyError, notifySuccess]);
+  }, [refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const updatePrestation = useCallback(async (index: number, prestation: Prestation) => {
     try {
@@ -387,8 +467,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to update prestation';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.prestations, refreshPrestations, notifyError, notifySuccess]);
+  }, [state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const deletePrestation = useCallback(async (index: number) => {
     try {
@@ -410,8 +492,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to delete prestation';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.prestations, refreshPrestations, notifyError, notifySuccess]);
+  }, [state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== PAIEMENTS ====================
 
@@ -480,8 +564,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to add paiement';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess]);
+  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const updatePaiement = useCallback(async (index: number, paiement: Paiement) => {
     try {
@@ -496,8 +582,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to update paiement';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.paiements, refreshPaiements, notifyError, notifySuccess]);
+  }, [state.paiements, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
 
   const deletePaiement = useCallback(async (index: number) => {
     try {
@@ -527,8 +615,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to delete paiement';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess]);
+  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const generateFactureForPaiement = useCallback(async (index: number): Promise<string> => {
     try {
@@ -569,8 +659,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to generate facture';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess]);
+  }, [state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
 
   const generateRecuForPaiement = useCallback(async (index: number): Promise<string> => {
     try {
@@ -615,8 +707,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to generate reçu';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess]);
+  }, [state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== DEPENSES ====================
 
@@ -650,8 +744,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to add depense';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [refreshDepenses, notifyError, notifySuccess]);
+  }, [refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
 
   const updateDepense = useCallback(async (index: number, depense: Depense) => {
     try {
@@ -666,8 +762,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to update depense';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.depenses, refreshDepenses, notifyError, notifySuccess]);
+  }, [state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteDepense = useCallback(async (index: number) => {
     try {
@@ -682,8 +780,10 @@ export function DataProvider({ children }: DataProviderProps) {
       const message = error instanceof Error ? error.message : 'Failed to delete depense';
       notifyError(message);
       throw error;
+    } finally {
+      auditAfterChange();
     }
-  }, [state.depenses, refreshDepenses, notifyError, notifySuccess]);
+  }, [state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== COMPTES ====================
 
@@ -788,10 +888,22 @@ export function DataProvider({ children }: DataProviderProps) {
     updateDepense,
     deleteDepense,
     comptes,
+    safeMode,
+    setSafeMode,
+    auditAfterChange,
     refreshAll,
   };
 
-  return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
+  return (
+    <DataContext.Provider value={value}>
+      {children}
+      <SafeModeAlertModal
+        report={safeModeAlert}
+        repoName={config?.folderName || 'Dépôt'}
+        onClose={() => setSafeModeAlert(null)}
+      />
+    </DataContext.Provider>
+  );
 }
 
 export function useData() {

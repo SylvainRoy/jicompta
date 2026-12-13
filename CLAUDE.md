@@ -256,6 +256,8 @@ Google API calls are mocked via MSW. Run `npx vitest run` after any code change.
 
 8. **Column access is by name, not position**: `googleSheets.ts` uses header-based resolution. Never use hardcoded column indices (e.g., `row[0]`) — use `getCellString(row, columns, 'nom')` instead.
 
+9. **Safe mode audits run after every mutation**: Every DataContext mutation must call `auditAfterChange()` in its `finally` block (fire-and-forget, do not await). The setting is stored in the `_Meta` sheet under key `safe_mode` (missing = ON).
+
 ## Development Workflow
 
 1. **OAuth Setup**: Must configure Google Cloud Console with correct redirect URIs before first run
