@@ -5,6 +5,7 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useData } from '@/contexts/DataContext';
+import { useNotification } from '@/contexts/NotificationContext';
 import type { Prestation } from '@/types';
 import { ROUTES } from '@/constants';
 import Button from '@/components/common/Button';
@@ -40,11 +41,13 @@ export default function Prestations() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatut, setFilterStatut] = useState<string>('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const { error: notifyError } = useNotification();
+
   const [editingPrestation, setEditingPrestation] = useState<{
     prestation: Prestation;
     index: number;
   } | null>(null);
-  const [deletingIndex, setDeletingIndex] = useState<number | null>(null);
+  const [deletingPrestation, setDeletingPrestation] = useState<Prestation | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [highlightedRowNumber, setHighlightedRowNumber] = useState<number | null>(null);
   const { sortConfig, toggleSort } = useSortConfig<string>('date', 'desc');
@@ -145,7 +148,7 @@ export default function Prestations() {
     }
 
     // Sort by selected column
-    return filtered.sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const valA = a[sortConfig.column as keyof Prestation];
       const valB = b[sortConfig.column as keyof Prestation];
       return compareValues(valA, valB, sortConfig.direction);
@@ -164,24 +167,44 @@ export default function Prestations() {
 
   const handleEdit = async (prestation: Prestation) => {
     if (editingPrestation) {
-      console.log('🔧 Updating prestation at index:', editingPrestation.index, {
+      const actualIndex = prestations.findIndex(
+        (p) => p._rowNumber === editingPrestation.prestation._rowNumber
+      );
+      if (actualIndex === -1 || prestations[actualIndex].paiement_id) {
+        notifyError(actualIndex === -1
+          ? 'Prestation introuvable. Veuillez rafraîchir les données.'
+          : 'Cette prestation est désormais rattachée à un paiement et ne peut plus être modifiée.');
+        setEditingPrestation(null);
+        return;
+      }
+      console.log('🔧 Updating prestation at index:', actualIndex, {
         original: editingPrestation.prestation,
         updated: prestation,
       });
-      await updatePrestation(editingPrestation.index, prestation);
+      await updatePrestation(actualIndex, prestation);
       setEditingPrestation(null);
     }
   };
 
   const handleDelete = async () => {
-    if (deletingIndex !== null && !isDeleting) {
+    if (deletingPrestation !== null && !isDeleting) {
       setIsDeleting(true);
       try {
-        await deletePrestation(deletingIndex);
-        setDeletingIndex(null);
+        const actualIndex = prestations.findIndex(
+          (p) => p._rowNumber === deletingPrestation._rowNumber
+        );
+        if (actualIndex === -1 || prestations[actualIndex].paiement_id) {
+          notifyError(actualIndex === -1
+            ? 'Prestation introuvable. Veuillez rafraîchir les données.'
+            : 'Cette prestation est désormais rattachée à un paiement et ne peut plus être supprimée.');
+          setDeletingPrestation(null);
+          return;
+        }
+        await deletePrestation(actualIndex);
+        setDeletingPrestation(null);
       } catch (error) {
         // Error is handled in DataContext
-        setDeletingIndex(null);
+        setDeletingPrestation(null);
       } finally {
         setIsDeleting(false);
       }
@@ -323,13 +346,7 @@ export default function Prestations() {
           {/* Mobile View - Cards (< md breakpoint) */}
           <div className="md:hidden space-y-4">
             {filteredPrestations.map((prestation, filteredIdx) => {
-              const actualIndex = prestations.findIndex(
-                (p) =>
-                  p.date === prestation.date &&
-                  p.nom_client === prestation.nom_client &&
-                  p.type_prestation === prestation.type_prestation &&
-                  p.montant === prestation.montant
-              );
+              const actualIndex = prestations.indexOf(prestation);
               const statut = getStatutDisplay(prestation);
               const canModify = !prestation.paiement_id; // Only allow modification if not linked to payment
 
@@ -351,7 +368,7 @@ export default function Prestations() {
                   canModify={canModify}
                   isHighlighted={isHighlighted}
                   onEdit={() => setEditingPrestation({ prestation, index: actualIndex })}
-                  onDelete={() => setDeletingIndex(actualIndex)}
+                  onDelete={() => setDeletingPrestation(prestation)}
                   onViewPayment={handleNavigateToPayment}
                 />
               );
@@ -386,13 +403,7 @@ export default function Prestations() {
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
                   {filteredPrestations.map((prestation, filteredIdx) => {
-                    const actualIndex = prestations.findIndex(
-                      (p) =>
-                        p.date === prestation.date &&
-                        p.nom_client === prestation.nom_client &&
-                        p.type_prestation === prestation.type_prestation &&
-                        p.montant === prestation.montant
-                    );
+                    const actualIndex = prestations.indexOf(prestation);
                     const statut = getStatutDisplay(prestation);
                     const canModify = !prestation.paiement_id; // Only allow modification if not linked to payment
 
@@ -473,7 +484,7 @@ export default function Prestations() {
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                       </svg>
                                     ),
-                                    onClick: () => setDeletingIndex(actualIndex),
+                                    onClick: () => setDeletingPrestation(prestation),
                                   },
                                 ]}
                               />
@@ -551,8 +562,8 @@ export default function Prestations() {
 
       {/* Delete Confirmation */}
       <ConfirmModal
-        isOpen={deletingIndex !== null}
-        onClose={() => !isDeleting && setDeletingIndex(null)}
+        isOpen={deletingPrestation !== null}
+        onClose={() => !isDeleting && setDeletingPrestation(null)}
         onConfirm={handleDelete}
         title="Supprimer la prestation"
         message={`Êtes-vous sûr de vouloir supprimer cette prestation ? Cette action est irréversible.`}

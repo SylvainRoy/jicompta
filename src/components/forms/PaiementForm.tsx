@@ -14,7 +14,7 @@ import { formatCurrency } from '@/utils/currencyFormatter';
 interface PaiementFormProps {
   paiement?: Paiement;
   prestations: Prestation[];
-  onSubmit: (paiement: Paiement, prestationIndices: number[]) => Promise<void>;
+  onSubmit: (paiement: Paiement, prestationRowNumbers: number[]) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -34,14 +34,14 @@ export default function PaiementForm({
 }: PaiementFormProps) {
   // Filter unpaid prestations grouped by client
   const unpaidPrestationsByClient = useMemo(() => {
-    const grouped: Record<string, { prestation: Prestation; index: number }[]> = {};
+    const grouped: Record<string, { prestation: Prestation; rowNumber: number }[]> = {};
 
-    prestations.forEach((p, index) => {
-      if (!p.paiement_id && !p.associatif) {
+    prestations.forEach((p) => {
+      if (!p.paiement_id && !p.associatif && p._rowNumber !== undefined) {
         if (!grouped[p.nom_client]) {
           grouped[p.nom_client] = [];
         }
-        grouped[p.nom_client].push({ prestation: p, index });
+        grouped[p.nom_client].push({ prestation: p, rowNumber: p._rowNumber });
       }
     });
 
@@ -49,7 +49,7 @@ export default function PaiementForm({
   }, [prestations]);
 
   const [selectedClient, setSelectedClient] = useState<string>('');
-  const [selectedPrestationIndices, setSelectedPrestationIndices] = useState<number[]>([]);
+  const [selectedPrestationRows, setSelectedPrestationRows] = useState<number[]>([]);
   const [formData, setFormData] = useState<{
     mode_encaissement: ModeEncaissement | '';
     date_encaissement: string;
@@ -68,27 +68,38 @@ export default function PaiementForm({
   }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Selected rows that are still unpaid for the selected client (a data refresh
+  // may have paid or removed some of them)
+  const validSelectedRows = useMemo(() => {
+    const available = new Set(
+      (unpaidPrestationsByClient[selectedClient] || []).map((e) => e.rowNumber)
+    );
+    return selectedPrestationRows.filter((rn) => available.has(rn));
+  }, [selectedPrestationRows, unpaidPrestationsByClient, selectedClient]);
+
   // Calculate total
   const total = useMemo(() => {
-    return selectedPrestationIndices.reduce((sum, index) => {
-      return sum + prestations[index].montant;
+    const entries = unpaidPrestationsByClient[selectedClient] || [];
+    return validSelectedRows.reduce((sum, rowNumber) => {
+      const entry = entries.find((e) => e.rowNumber === rowNumber);
+      return sum + (entry?.prestation.montant ?? 0);
     }, 0);
-  }, [selectedPrestationIndices, prestations]);
+  }, [validSelectedRows, unpaidPrestationsByClient, selectedClient]);
 
   const handleClientChange = (client: string) => {
     setSelectedClient(client);
-    setSelectedPrestationIndices([]);
+    setSelectedPrestationRows([]);
     if (errors.client) {
       setErrors((prev) => ({ ...prev, client: undefined }));
     }
   };
 
-  const handlePrestationToggle = (index: number) => {
-    setSelectedPrestationIndices((prev) => {
-      if (prev.includes(index)) {
-        return prev.filter((i) => i !== index);
+  const handlePrestationToggle = (rowNumber: number) => {
+    setSelectedPrestationRows((prev) => {
+      if (prev.includes(rowNumber)) {
+        return prev.filter((rn) => rn !== rowNumber);
       } else {
-        return [...prev, index];
+        return [...prev, rowNumber];
       }
     });
     if (errors.prestations) {
@@ -105,7 +116,7 @@ export default function PaiementForm({
         newErrors.client = 'Sélectionnez un client';
       }
 
-      if (selectedPrestationIndices.length === 0) {
+      if (validSelectedRows.length === 0) {
         newErrors.prestations = 'Sélectionnez au moins une prestation';
       }
     }
@@ -135,7 +146,7 @@ export default function PaiementForm({
         notes: formData.notes.trim() || undefined,
       };
 
-      await onSubmit(paiementData, selectedPrestationIndices);
+      await onSubmit(paiementData, validSelectedRows);
     } catch (error) {
       console.error('Form submission error:', error);
     } finally {
@@ -218,15 +229,15 @@ export default function PaiementForm({
                 Prestations à inclure <span className="text-red-500">*</span>
               </label>
               <div className="border border-gray-300 rounded-lg p-3 space-y-2 max-h-64 overflow-y-auto">
-                {unpaidPrestationsByClient[selectedClient].map(({ prestation, index }) => (
+                {unpaidPrestationsByClient[selectedClient].map(({ prestation, rowNumber }) => (
                   <label
-                    key={index}
+                    key={rowNumber}
                     className="flex items-start gap-3 p-2 hover:bg-gray-50 rounded cursor-pointer"
                   >
                     <input
                       type="checkbox"
-                      checked={selectedPrestationIndices.includes(index)}
-                      onChange={() => handlePrestationToggle(index)}
+                      checked={validSelectedRows.includes(rowNumber)}
+                      onChange={() => handlePrestationToggle(rowNumber)}
                       disabled={isSubmitting}
                       className="mt-1 w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
                     />
@@ -257,7 +268,7 @@ export default function PaiementForm({
       )}
 
       {/* Total */}
-      {(paiement || selectedPrestationIndices.length > 0) && (
+      {(paiement || validSelectedRows.length > 0) && (
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
           <div className="flex justify-between items-center">
             <span className="text-sm font-medium text-gray-700">Total du paiement:</span>
@@ -269,7 +280,7 @@ export default function PaiementForm({
       )}
 
       {/* Encaissement Section (Optional) */}
-      {(paiement || selectedPrestationIndices.length > 0) && (
+      {(paiement || validSelectedRows.length > 0) && (
         <div className="border-t pt-4">
           <h3 className="text-sm font-medium text-gray-700 mb-3">
             Encaissement (optionnel)
@@ -317,7 +328,7 @@ export default function PaiementForm({
       )}
 
       {/* Notes */}
-      {(paiement || selectedPrestationIndices.length > 0) && (
+      {(paiement || validSelectedRows.length > 0) && (
         <div>
           <label htmlFor="notes" className="block text-sm font-medium text-gray-700 mb-1">
             Notes

@@ -216,3 +216,18 @@ describe('Paiements page', () => {
     // The reçu text should only appear for encaisse payments
   })
 })
+
+describe('Paiements page - sort purity regression', () => {
+  it('does not mutate the paiements array from the context when sorting', () => {
+    const unsorted = [
+      { reference: '2601010001', client: 'Dupont SARL', total: 100, _rowNumber: 0 },
+      { reference: '2603050001', client: 'Martin & Co', total: 300, date_encaissement: '2026-03-10', mode_encaissement: 'virement', _rowNumber: 1 },
+      { reference: '2602100001', client: 'Association Locale', total: 200, _rowNumber: 2 },
+    ]
+    const originalOrder = unsorted.map((p) => p.reference)
+    mockUseData.mockReturnValue(defaultMockReturnValue({ paiements: unsorted }))
+    renderPage()
+
+    expect(unsorted.map((p) => p.reference)).toEqual(originalOrder)
+  })
+})

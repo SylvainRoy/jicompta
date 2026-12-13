@@ -46,7 +46,7 @@ interface DataContextValue extends DataState {
 
   // Paiements
   refreshPaiements: () => Promise<void>;
-  addPaiement: (paiement: Paiement, prestationIndices: number[]) => Promise<void>;
+  addPaiement: (paiement: Paiement, prestationRowNumbers: number[]) => Promise<void>;
   updatePaiement: (index: number, paiement: Paiement) => Promise<void>;
   deletePaiement: (index: number) => Promise<void>;
   generateFactureForPaiement: (index: number) => Promise<string>;
@@ -436,15 +436,22 @@ export function DataProvider({ children }: DataProviderProps) {
     }
   }, [notifyError]);
 
-  const addPaiement = useCallback(async (paiement: Paiement, prestationIndices: number[]) => {
+  const addPaiement = useCallback(async (paiement: Paiement, prestationRowNumbers: number[]) => {
     try {
-      // Check if any prestation is associatif
-      for (const index of prestationIndices) {
-        const prestation = state.prestations[index];
-        if (prestation?.associatif) {
+      // Resolve and validate all prestations before any write
+      const resolved = prestationRowNumbers.map((rowNumber) => {
+        const prestation = state.prestations.find((p) => p._rowNumber === rowNumber);
+        if (!prestation) {
+          throw new Error('Prestation introuvable. Veuillez rafraîchir les données.');
+        }
+        if (prestation.associatif) {
           throw new Error('Impossible de créer un paiement pour des prestations associatives.');
         }
-      }
+        if (prestation.paiement_id) {
+          throw new Error('Une prestation sélectionnée est déjà rattachée à un paiement.');
+        }
+        return prestation;
+      });
 
       // Generate payment reference
       const existingRefs = state.paiements.map(p => p.reference);
@@ -459,18 +466,11 @@ export function DataProvider({ children }: DataProviderProps) {
       await sheetsService.addPaiement(paiementWithRef);
 
       // Update prestations with paiement_id
-      for (const index of prestationIndices) {
-        const prestation = state.prestations[index];
-        if (prestation) {
-          const actualRowNumber = prestation._rowNumber;
-          if (actualRowNumber === undefined) {
-            throw new Error('Prestation missing _rowNumber metadata');
-          }
-          await sheetsService.updatePrestation(actualRowNumber, {
-            ...prestation,
-            paiement_id: reference,
-          });
-        }
+      for (let i = 0; i < prestationRowNumbers.length; i++) {
+        await sheetsService.updatePrestation(prestationRowNumbers[i], {
+          ...resolved[i],
+          paiement_id: reference,
+        });
       }
 
       // Refresh all data

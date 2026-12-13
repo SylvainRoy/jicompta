@@ -200,3 +200,18 @@ describe('Depenses page', () => {
     expect(mockDeleteDepense).toHaveBeenCalled()
   })
 })
+
+describe('Depenses page - sort purity regression', () => {
+  it('does not mutate the depenses array from the context when sorting', () => {
+    const unsorted = [
+      { date: '2026-01-05', compte: 'Mon compte', montant: 10, description: 'A', _rowNumber: 0 },
+      { date: '2026-03-08', compte: 'Mon compte', montant: 30, description: 'B', _rowNumber: 1 },
+      { date: '2026-02-14', compte: 'Mon compte', montant: 20, description: 'C', _rowNumber: 2 },
+    ]
+    const originalOrder = unsorted.map((d) => d.date)
+    mockUseData.mockReturnValue(defaultMockReturnValue({ depenses: unsorted }))
+    renderPage()
+
+    expect(unsorted.map((d) => d.date)).toEqual(originalOrder)
+  })
+})

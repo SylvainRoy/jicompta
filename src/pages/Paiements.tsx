@@ -108,7 +108,7 @@ export default function Paiements() {
     }
 
     // Sort by selected column
-    return filtered.sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const valA = a[sortConfig.column as keyof Paiement];
       const valB = b[sortConfig.column as keyof Paiement];
       return compareValues(valA, valB, sortConfig.direction);
@@ -124,12 +124,12 @@ export default function Paiements() {
   const hasUnpaidPrestations = prestations.some((p) => !p.paiement_id && !p.associatif);
 
   // Handlers
-  const handleAdd = async (paiement: Paiement, prestationIndices: number[]) => {
-    await addPaiement(paiement, prestationIndices);
+  const handleAdd = async (paiement: Paiement, prestationRowNumbers: number[]) => {
+    await addPaiement(paiement, prestationRowNumbers);
     setIsAddModalOpen(false);
   };
 
-  const handleEdit = async (paiement: Paiement, prestationIndices: number[]) => {
+  const handleEdit = async (paiement: Paiement, prestationRowNumbers: number[]) => {
     if (editingPaiement) {
       await updatePaiement(editingPaiement.index, paiement);
       setEditingPaiement(null);

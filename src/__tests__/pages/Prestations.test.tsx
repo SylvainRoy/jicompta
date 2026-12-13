@@ -9,9 +9,19 @@ import { MemoryRouter } from 'react-router-dom'
 
 const mockUseData = vi.hoisted(() => vi.fn())
 const mockNavigate = vi.hoisted(() => vi.fn())
+const mockNotification = vi.hoisted(() => ({
+  error: vi.fn(),
+  success: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}))
 
 vi.mock('@/contexts/DataContext', () => ({
   useData: mockUseData,
+}))
+
+vi.mock('@/contexts/NotificationContext', () => ({
+  useNotification: () => mockNotification,
 }))
 
 vi.mock('react-router-dom', async () => {
@@ -392,5 +402,51 @@ describe('Prestations page', () => {
     countTexts.forEach((el) => {
       expect(el.textContent).toMatch(/^1 prestation[^s]/)
     })
+  })
+
+  // Regression: the default sort must not mutate the context array in place
+  it('does not mutate the prestations array from the context when sorting', () => {
+    const unsorted = [
+      { date: '2026-01-10', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, paiement_id: '', associatif: false, _rowNumber: 0 },
+      { date: '2026-03-01', nom_client: 'Martin & Co', type_prestation: 'Formation', montant: 1200, paiement_id: '', associatif: false, _rowNumber: 1 },
+      { date: '2026-02-15', nom_client: 'Association Locale', type_prestation: 'Conseil', montant: 300, paiement_id: '', associatif: true, _rowNumber: 2 },
+    ]
+    const originalOrder = unsorted.map((p) => p.date)
+    mockUseData.mockReturnValue(defaultDataReturn({ prestations: unsorted }))
+    renderPage()
+
+    expect(unsorted.map((p) => p.date)).toEqual(originalOrder)
+  })
+
+  // Regression: with identical field values, edit/delete must target the exact
+  // prestation clicked (by identity), not the first matching duplicate
+  it('targets the correct prestation for delete and edit when two prestations have identical fields', async () => {
+    const user = userEvent.setup()
+    const deletePrestation = vi.fn().mockResolvedValue(undefined)
+    const updatePrestation = vi.fn().mockResolvedValue(undefined)
+    const duplicates = [
+      { date: '2026-03-01', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, paiement_id: '2603010001', associatif: false, _rowNumber: 0 },
+      { date: '2026-03-01', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, paiement_id: '', associatif: false, _rowNumber: 1 },
+    ]
+    mockUseData.mockReturnValue(
+      defaultDataReturn({ prestations: duplicates, deletePrestation, updatePrestation })
+    )
+    renderPage()
+
+    // Only the unpaid duplicate has a Supprimer button; all of them belong to it
+    const deleteButtons = screen.getAllByText('Supprimer')
+    await user.click(deleteButtons[0])
+    // The confirmation button is the last "Supprimer" button in the DOM
+    await user.click(screen.getAllByRole('button', { name: 'Supprimer' }).at(-1)!)
+
+    expect(deletePrestation).toHaveBeenCalledWith(1)
+
+    // Same for edit: submit the form and expect the unpaid duplicate's index
+    const modifierButtons = screen.getAllByText('Modifier')
+    await user.click(modifierButtons[0])
+    // The form submit button is the last "Modifier" button in the DOM
+    await user.click(screen.getAllByRole('button', { name: 'Modifier' }).at(-1)!)
+
+    expect(updatePrestation).toHaveBeenCalledWith(1, expect.anything())
   })
 })

@@ -68,7 +68,7 @@ export default function Depenses() {
     }
 
     // Sort by selected column
-    return filtered.sort((a, b) => {
+    return [...filtered].sort((a, b) => {
       const valA = a[sortConfig.column as keyof Depense];
       const valB = b[sortConfig.column as keyof Depense];
       return compareValues(valA, valB, sortConfig.direction);

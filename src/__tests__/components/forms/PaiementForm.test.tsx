@@ -5,9 +5,9 @@ import PaiementForm from '@/components/forms/PaiementForm'
 import type { Prestation, Paiement } from '@/types'
 
 const unpaidPrestations: Prestation[] = [
-  { date: '2026-03-01', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, _rowNumber: 0, associatif: false },
-  { date: '2026-03-05', nom_client: 'Dupont SARL', type_prestation: 'Formation', montant: 1200, _rowNumber: 1, associatif: false },
-  { date: '2026-03-10', nom_client: 'Martin & Co', type_prestation: 'Conseil', montant: 300, _rowNumber: 2, associatif: false },
+  { date: '2026-03-01', nom_client: 'Dupont SARL', type_prestation: 'Conseil', montant: 500, _rowNumber: 4, associatif: false },
+  { date: '2026-03-05', nom_client: 'Dupont SARL', type_prestation: 'Formation', montant: 1200, _rowNumber: 7, associatif: false },
+  { date: '2026-03-10', nom_client: 'Martin & Co', type_prestation: 'Conseil', montant: 300, _rowNumber: 9, associatif: false },
 ]
 
 const paidPrestation: Prestation = {
@@ -152,7 +152,7 @@ describe('PaiementForm', () => {
         total: 300,
         reference: '',
       }),
-      [2] // index of the prestation in the original array
+      [9] // _rowNumber of the prestation (not its array index)
     )
   })
 
@@ -258,6 +258,80 @@ describe('PaiementForm', () => {
       />
     )
     expect(screen.getByDisplayValue('Note existante')).toBeInTheDocument()
+  })
+
+  it('keeps the same prestations checked when the prestations array is reordered (data refresh)', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <PaiementForm
+        prestations={unpaidPrestations}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+      />
+    )
+    await user.selectOptions(screen.getByLabelText(/Client/), 'Dupont SARL')
+    const checkboxes = screen.getAllByRole('checkbox')
+    await user.click(checkboxes[0]) // Conseil 500€, _rowNumber 4
+    await user.click(checkboxes[1]) // Formation 1200€, _rowNumber 7
+
+    const totalBox = screen.getByText(/Total du paiement/).closest('div')!
+    expect(totalBox.textContent).toMatch(/1[\s\u202f]700/)
+
+    // Same prestations in a different order, as after a DataContext refresh
+    rerender(
+      <PaiementForm
+        prestations={[unpaidPrestations[2], unpaidPrestations[1], unpaidPrestations[0]]}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+      />
+    )
+
+    // The same two prestations are still checked and the total is unchanged
+    const reorderedCheckboxes = screen.getAllByRole('checkbox')
+    expect(reorderedCheckboxes).toHaveLength(2)
+    reorderedCheckboxes.forEach((cb) => expect(cb).toBeChecked())
+    expect(screen.getByText(/Total du paiement/).closest('div')!.textContent).toMatch(/1[\s\u202f]700/)
+  })
+
+  it('drops a selected prestation from the total and submit when it becomes paid after a refresh', async () => {
+    const user = userEvent.setup()
+    const submitFn = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      <PaiementForm
+        prestations={unpaidPrestations}
+        onSubmit={submitFn}
+        onCancel={onCancel}
+      />
+    )
+    await user.selectOptions(screen.getByLabelText(/Client/), 'Dupont SARL')
+    const checkboxes = screen.getAllByRole('checkbox')
+    await user.click(checkboxes[0]) // Conseil 500€, _rowNumber 4
+    await user.click(checkboxes[1]) // Formation 1200€, _rowNumber 7
+
+    // A refresh links the Formation prestation to another payment
+    rerender(
+      <PaiementForm
+        prestations={[
+          unpaidPrestations[0],
+          { ...unpaidPrestations[1], paiement_id: '2603200001' },
+          unpaidPrestations[2],
+        ]}
+        onSubmit={submitFn}
+        onCancel={onCancel}
+      />
+    )
+
+    // Only Conseil remains listed/checked; total drops to 500€
+    const remaining = screen.getAllByRole('checkbox')
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0]).toBeChecked()
+    expect(screen.getByText(/Total du paiement/).closest('div')!.textContent).toMatch(/500/)
+
+    await user.click(screen.getByRole('button', { name: /Créer le paiement/ }))
+    expect(submitFn).toHaveBeenCalledWith(
+      expect.objectContaining({ client: 'Dupont SARL', total: 500 }),
+      [4]
+    )
   })
 
   it('clears client error when user selects a client', async () => {

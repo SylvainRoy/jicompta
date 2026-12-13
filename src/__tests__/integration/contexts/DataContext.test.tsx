@@ -476,7 +476,7 @@ describe('DataContext', () => {
       vi.useRealTimers()
     })
 
-    it('addPaiement uses prestation._rowNumber when array index differs from _rowNumber', async () => {
+    it('addPaiement targets the sheet row given by the row number, not the array index', async () => {
       // Mock prestations where array index (0) has _rowNumber = 5
       mockSheets.getPrestations.mockResolvedValueOnce({
         data: [
@@ -496,10 +496,10 @@ describe('DataContext', () => {
       const newPaiement = { reference: '', client: 'Dupont SARL', total: 500 }
 
       await act(async () => {
-        await result.current.addPaiement(newPaiement, [0])
+        await result.current.addPaiement(newPaiement, [5])
       })
 
-      // Should call sheetsService.updatePrestation with _rowNumber (5), not array index (0)
+      // Should call sheetsService.updatePrestation with the row number (5)
       expect(mockSheets.updatePrestation).toHaveBeenCalledWith(
         5,
         expect.objectContaining({
@@ -507,6 +507,35 @@ describe('DataContext', () => {
           paiement_id: expect.any(String),
         })
       )
+    })
+
+    it('addPaiement rejects an unknown row number without writing anything', async () => {
+      const { result } = await renderDataHook()
+      const paiement = { reference: '', client: 'Dupont SARL', total: 500 }
+
+      let error: Error | undefined
+      await act(async () => {
+        try { await result.current.addPaiement(paiement, [99]) }
+        catch (e) { error = e as Error }
+      })
+      expect(error?.message).toContain('Prestation introuvable')
+      expect(mockSheets.addPaiement).not.toHaveBeenCalled()
+      expect(mockSheets.updatePrestation).not.toHaveBeenCalled()
+    })
+
+    it('addPaiement rejects a prestation already linked to a payment without writing anything', async () => {
+      const { result } = await renderDataHook()
+      // mockPrestations[1] has paiement_id '2603050001' and _rowNumber 1
+      const paiement = { reference: '', client: 'Martin & Co', total: 1200 }
+
+      let error: Error | undefined
+      await act(async () => {
+        try { await result.current.addPaiement(paiement, [1]) }
+        catch (e) { error = e as Error }
+      })
+      expect(error?.message).toContain('déjà rattachée')
+      expect(mockSheets.addPaiement).not.toHaveBeenCalled()
+      expect(mockSheets.updatePrestation).not.toHaveBeenCalled()
     })
 
     it('addPaiement rejects associative prestations', async () => {
