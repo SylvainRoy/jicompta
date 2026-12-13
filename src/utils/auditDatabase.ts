@@ -5,6 +5,7 @@
  */
 
 import type { Client, TypePrestation, Prestation, Paiement, Depense } from '@/types';
+import type { FileLinkResult } from '@/services/googleDocs';
 import { MON_COMPTE, MODES_ENCAISSEMENT } from '@/constants';
 import { isValidISODate, getTodayISO, formatDateForDisplay } from '@/utils/dateFormatter';
 import { isValidEmail, isValidSIRET } from '@/utils/validators';
@@ -55,6 +56,7 @@ const CATEGORIES = {
   COHERENCE: 'Cohérence des paiements',
   FORMATS: 'Formats et champs obligatoires',
   COMPTES: 'Comptes',
+  FICHIERS: 'Fichiers',
 } as const;
 
 /** Strict YYYY-MM-DD check — isValidISODate accepts anything new Date() can parse */
@@ -95,7 +97,7 @@ function createCheck(id: string, categorie: string, title: string): CheckBucket 
 /**
  * Run all consistency checks on the database and generate a full audit report detailing each check.
  */
-export function auditDatabaseReport(data: AuditData): AuditReport {
+export function auditDatabaseReport(data: AuditData, options?: { fichiers?: FileLinkResult[] }): AuditReport {
   const { clients, typesPrestations, prestations, paiements, depenses } = data;
   const flatIssues: AuditIssue[] = [];
 
@@ -344,13 +346,48 @@ export function auditDatabaseReport(data: AuditData): AuditReport {
     chkCompteSolde,
   ];
 
-  const categoryOrder = [
+  const categoryOrder: string[] = [
     CATEGORIES.REFERENCES,
     CATEGORIES.DOUBLONS,
     CATEGORIES.COHERENCE,
     CATEGORIES.FORMATS,
     CATEGORIES.COMPTES,
   ];
+
+  // ============================================
+  // Fichiers Drive (factures / reçus) — only when checked
+  // ============================================
+  if (options?.fichiers) {
+    const chkFichiers = createCheck(
+      'fichiers_liens',
+      CATEGORIES.FICHIERS,
+      'Existence des factures et reçus (fichiers Drive)'
+    );
+
+    const statusLabels: Record<FileLinkResult['status'], string> = {
+      ok: '',
+      introuvable: 'est introuvable (fichier supprimé)',
+      corbeille: 'est dans la corbeille',
+      inaccessible: 'est inaccessible (droits insuffisants)',
+      lien_invalide: '',
+    };
+
+    options.fichiers.forEach((result) => {
+      if (result.status === 'ok') return;
+      const doc = result.kind === 'facture' ? 'la facture' : 'le reçu';
+      const label =
+        result.status === 'lien_invalide'
+          ? `a un lien non reconnu : ${result.url}`
+          : statusLabels[result.status];
+      addIssue(
+        chkFichiers,
+        erreur(CATEGORIES.FICHIERS, `Paiement ${result.reference} (${result.client}): ${doc} ${label}`)
+      );
+    });
+
+    allBuckets.push(chkFichiers);
+    categoryOrder.push(CATEGORIES.FICHIERS);
+  }
 
   let passedChecks = 0;
   let errorCount = 0;
@@ -410,8 +447,8 @@ export function auditDatabaseReport(data: AuditData): AuditReport {
  * Run all consistency checks on the database.
  * Returns the list of issues found (empty = database is consistent).
  */
-export function auditDatabase(data: AuditData): AuditIssue[] {
-  return auditDatabaseReport(data).issues;
+export function auditDatabase(data: AuditData, options?: { fichiers?: FileLinkResult[] }): AuditIssue[] {
+  return auditDatabaseReport(data, options).issues;
 }
 
 /**

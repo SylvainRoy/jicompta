@@ -306,6 +306,53 @@ describe('auditDatabase', () => {
       expect(clientRefCheck?.status).toBe('erreur');
       expect(clientRefCheck?.issues[0].message).toContain('le client "Inconnu" n\'existe pas');
     });
+
+    it('has no Fichiers category and unchanged totals without the option', () => {
+      const report = auditDatabaseReport(baseData());
+      expect(report.categories.find((c) => c.categorie === 'Fichiers')).toBeUndefined();
+      expect(report.totalChecks).toBe(20);
+      expect(report.categories.length).toBe(5);
+    });
+
+    it('adds a Fichiers category with one erreur per non-ok result', () => {
+      const fichiers = [
+        { reference: '2601100001', client: 'Alice', kind: 'facture' as const, url: 'https://drive.google.com/file/d/aaaaaaaaaa/view', status: 'ok' as const },
+        { reference: '2601100001', client: 'Alice', kind: 'recu' as const, url: 'https://drive.google.com/file/d/bbbbbbbbbb/view', status: 'introuvable' as const },
+        { reference: '2601100002', client: 'Bob', kind: 'facture' as const, url: 'https://drive.google.com/file/d/cccccccccc/view', status: 'corbeille' as const },
+        { reference: '2601100003', client: 'Bob', kind: 'facture' as const, url: 'https://drive.google.com/file/d/dddddddddd/view', status: 'inaccessible' as const },
+        { reference: '2601100004', client: 'Bob', kind: 'facture' as const, url: 'https://example.com/x', status: 'lien_invalide' as const },
+      ];
+
+      const report = auditDatabaseReport(baseData(), { fichiers });
+
+      const fichiersCat = report.categories.find((c) => c.categorie === 'Fichiers');
+      expect(fichiersCat).toBeDefined();
+      expect(fichiersCat?.status).toBe('erreur');
+      const check = fichiersCat?.checks.find((c) => c.id === 'fichiers_liens');
+      expect(check?.status).toBe('erreur');
+      expect(check?.issues).toHaveLength(4);
+      expect(check?.issues.map((i) => i.message)).toEqual([
+        'Paiement 2601100001 (Alice): le reçu est introuvable (fichier supprimé)',
+        'Paiement 2601100002 (Bob): la facture est dans la corbeille',
+        'Paiement 2601100003 (Bob): la facture est inaccessible (droits insuffisants)',
+        'Paiement 2601100004 (Bob): la facture a un lien non reconnu : https://example.com/x',
+      ]);
+      expect(report.errorCount).toBe(4);
+      expect(report.totalChecks).toBe(21);
+    });
+
+    it('marks the Fichiers check as succes when all links are ok', () => {
+      const report = auditDatabaseReport(baseData(), {
+        fichiers: [
+          { reference: '2601100001', client: 'Alice', kind: 'facture' as const, url: 'u', status: 'ok' as const },
+        ],
+      });
+      const check = report.categories
+        .find((c) => c.categorie === 'Fichiers')
+        ?.checks.find((c) => c.id === 'fichiers_liens');
+      expect(check?.status).toBe('succes');
+      expect(report.errorCount).toBe(0);
+    });
   });
 });
 

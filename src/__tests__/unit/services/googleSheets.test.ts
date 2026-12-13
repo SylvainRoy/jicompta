@@ -24,6 +24,7 @@ import {
 } from '@/services/googleSheets'
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
+const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
 
 function seedAuthAndConfig() {
   localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify({
@@ -536,6 +537,67 @@ describe('googleSheets service', () => {
         })
       )
       await expect(runDatabaseAudit()).rejects.toThrow(/Lecture des données impossible/)
+    })
+
+    it('never calls Drive without the verifierFichiers option', async () => {
+      let driveCalls = 0
+      server.use(
+        http.get(`${DRIVE_BASE}/files/:id`, () => {
+          driveCalls++
+          return HttpResponse.json({ id: 'x' })
+        })
+      )
+
+      await runDatabaseAudit()
+      expect(driveCalls).toBe(0)
+    })
+
+    it('checks facture and reçu links and adds a Fichiers category', async () => {
+      server.use(
+        sheetsGetHandler({
+          Paiement: () =>
+            HttpResponse.json(
+              sheetsValuesResponse(
+                mockSheetsRows.paiements.headers,
+                [
+                  [
+                    '2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement',
+                    'https://drive.google.com/file/d/facture-id-01/view',
+                    'https://drive.google.com/file/d/recu-id-00001/view',
+                    '',
+                  ],
+                  // No links on this paiement → nothing to check
+                  ['2603150001', 'Dupont SARL', '500', '', '', ' ', '', ''],
+                ]
+              )
+            ),
+        })
+      )
+
+      const checkedIds: string[] = []
+      server.use(
+        http.get(`${DRIVE_BASE}/files/:id`, ({ params }) => {
+          checkedIds.push(params.id as string)
+          return HttpResponse.json({ id: params.id, trashed: params.id === 'recu-id-00001' })
+        })
+      )
+
+      const progress: [number, number][] = []
+      const report = await runDatabaseAudit({
+        verifierFichiers: true,
+        onProgress: (done, total) => progress.push([done, total]),
+      })
+
+      expect(checkedIds.sort()).toEqual(['facture-id-01', 'recu-id-00001'])
+      expect(progress.at(-1)).toEqual([2, 2])
+
+      const fichiersCat = report.categories.find((c) => c.categorie === 'Fichiers')
+      expect(fichiersCat).toBeDefined()
+      expect(fichiersCat?.status).toBe('erreur')
+      const check = fichiersCat?.checks.find((c) => c.id === 'fichiers_liens')
+      expect(check?.issues.map((i) => i.message)).toEqual([
+        'Paiement 2603050001 (Martin & Co): le reçu est dans la corbeille',
+      ])
     })
   })
 

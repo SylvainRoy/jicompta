@@ -20,6 +20,8 @@ import type {
 } from '@/types';
 import { auditDatabaseReport } from '@/utils/auditDatabase';
 import type { AuditIssue, AuditReport } from '@/utils/auditDatabase';
+import { checkFileLinks } from './googleDocs';
+import type { FileLinkToCheck } from './googleDocs';
 
 const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -463,7 +465,10 @@ export async function logAudit(
  * Read all sheets and run the database audit on the fresh data.
  * Throws if any sheet cannot be read (auditing partial data would be wrong).
  */
-export async function runDatabaseAudit(): Promise<AuditReport> {
+export async function runDatabaseAudit(options?: {
+  verifierFichiers?: boolean;
+  onProgress?: (done: number, total: number) => void;
+}): Promise<AuditReport> {
   const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
     getClients(),
     getTypesPrestations(),
@@ -477,13 +482,30 @@ export async function runDatabaseAudit(): Promise<AuditReport> {
     throw new Error(`Lecture des données impossible : ${error}`);
   }
 
-  return auditDatabaseReport({
-    clients: clientsRes.data,
-    typesPrestations: typesRes.data,
-    prestations: prestationsRes.data,
-    paiements: paiementsRes.data,
-    depenses: depensesRes.data,
-  });
+  let fichiers;
+  if (options?.verifierFichiers) {
+    const links: FileLinkToCheck[] = [];
+    for (const p of paiementsRes.data) {
+      if (p.facture?.trim()) {
+        links.push({ reference: p.reference, client: p.client, kind: 'facture', url: p.facture });
+      }
+      if (p.recu?.trim()) {
+        links.push({ reference: p.reference, client: p.client, kind: 'recu', url: p.recu });
+      }
+    }
+    fichiers = await checkFileLinks(links, options.onProgress);
+  }
+
+  return auditDatabaseReport(
+    {
+      clients: clientsRes.data,
+      typesPrestations: typesRes.data,
+      prestations: prestationsRes.data,
+      paiements: paiementsRes.data,
+      depenses: depensesRes.data,
+    },
+    fichiers ? { fichiers } : undefined
+  );
 }
 
 // ==================== CLIENTS ====================

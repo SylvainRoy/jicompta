@@ -32,6 +32,7 @@ export default function Settings() {
   // Database audit
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
+  const [fileProgress, setFileProgress] = useState<{ done: number; total: number } | null>(null);
   const [isSavingSafeMode, setIsSavingSafeMode] = useState(false);
 
   // Repository management
@@ -144,7 +145,10 @@ export default function Settings() {
     setIsAuditing(true);
     try {
       info('Audit de la base de données en cours...');
-      const report = await runDatabaseAudit();
+      const report = await runDatabaseAudit({
+        verifierFichiers: true,
+        onProgress: (done, total) => setFileProgress({ done, total }),
+      });
 
       setAuditReport(report);
       if (report.issues.length === 0) {
@@ -157,9 +161,10 @@ export default function Settings() {
       openAuditReportInNewTab(report, config?.folderName || 'Dépôt');
     } catch (error) {
       console.error('Audit failed:', error);
-      notifyError('Échec de l\'audit de la base de données');
+      notifyError(error instanceof Error ? error.message : 'Échec de l\'audit de la base de données');
     } finally {
       setIsAuditing(false);
+      setFileProgress(null);
     }
   };
 
@@ -649,7 +654,11 @@ export default function Settings() {
                 variant="primary"
                 disabled={isAuditing}
               >
-                {isAuditing ? 'Génération...' : '🔍 Auditer le dépôt'}
+                {isAuditing
+                  ? fileProgress
+                    ? `Vérification des fichiers (${fileProgress.done}/${fileProgress.total})...`
+                    : 'Génération...'
+                  : '🔍 Auditer le dépôt'}
               </Button>
             </div>
 
@@ -694,7 +703,7 @@ export default function Settings() {
             </div>
 
             <p className="text-sm text-gray-600 mb-4">
-              L'audit vérifie l'intégrité de vos données (références croisées, doublons, totaux des paiements et formats) et l'enregistre dans le journal d'activité.
+              L'audit vérifie l'intégrité de vos données (références croisées, doublons, totaux des paiements et formats) ainsi que l'existence des factures et reçus dans Google Drive, puis l'enregistre dans le journal d'activité. La vérification des fichiers peut prendre un moment. Les audits automatiques du mode sécurisé ne vérifient pas les fichiers.
             </p>
 
             {auditReport !== null && (

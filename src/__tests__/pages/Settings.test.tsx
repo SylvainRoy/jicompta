@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, act, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import Settings from '@/pages/Settings'
+import { runDatabaseAudit, logAudit } from '@/services/googleSheets'
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -44,6 +45,23 @@ vi.mock('@/services/googleSheets', () => ({
   logAudit: vi.fn(),
 }))
 
+vi.mock('@/utils/auditDatabase', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/auditDatabase')>()
+  return { ...actual, openAuditReportInNewTab: vi.fn() }
+})
+
+const mockRunDatabaseAudit = vi.mocked(runDatabaseAudit)
+const mockLogAudit = vi.mocked(logAudit)
+
+const cleanReport = {
+  issues: [],
+  categories: [],
+  totalChecks: 20,
+  passedChecks: 20,
+  errorCount: 0,
+  warningCount: 0,
+}
+
 function renderPage() {
   return render(
     <MemoryRouter>
@@ -80,6 +98,9 @@ function defaultDataReturn(overrides: Record<string, unknown> = {}) {
 
 describe('Settings page', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
+    mockRunDatabaseAudit.mockResolvedValue(cleanReport)
+    mockLogAudit.mockResolvedValue(undefined)
     mockUseData.mockReturnValue(defaultDataReturn())
     mockUseConfig.mockReturnValue({
       config: mockConfig,
@@ -114,3 +135,60 @@ describe('Settings page', () => {
     expect(setSafeMode).toHaveBeenCalledWith(false)
   })
 })
+
+  describe('manual audit', () => {
+    it('calls runDatabaseAudit with verifierFichiers when clicking "Auditer le dépôt"', async () => {
+      const user = userEvent.setup()
+      renderPage()
+
+      await user.click(await screen.findByRole('button', { name: /Auditer le dépôt/ }))
+
+      await waitFor(() =>
+        expect(mockRunDatabaseAudit).toHaveBeenCalledWith({
+          verifierFichiers: true,
+          onProgress: expect.any(Function),
+        })
+      )
+    })
+
+    it('shows file-check progress while the audit is running', async () => {
+      let resolveAudit: (report: typeof cleanReport) => void = () => {}
+      mockRunDatabaseAudit.mockImplementation(
+        (options?: { onProgress?: (done: number, total: number) => void }) => {
+          options?.onProgress?.(1, 3)
+          return new Promise((resolve) => {
+            resolveAudit = resolve
+          })
+        }
+      )
+      const user = userEvent.setup()
+      renderPage()
+
+      await user.click(await screen.findByRole('button', { name: /Auditer le dépôt/ }))
+
+      expect(await screen.findByText('Vérification des fichiers (1/3)...')).toBeInTheDocument()
+
+      await act(async () => {
+        resolveAudit(cleanReport)
+      })
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /Auditer le dépôt/ })).toBeInTheDocument()
+      )
+    })
+
+    it('shows the error message when the audit fails', async () => {
+      mockRunDatabaseAudit.mockRejectedValue(
+        new Error("Session expirée : reconnectez-vous puis relancez l'audit.")
+      )
+      const user = userEvent.setup()
+      renderPage()
+
+      await user.click(await screen.findByRole('button', { name: /Auditer le dépôt/ }))
+
+      await waitFor(() =>
+        expect(mockNotification.error).toHaveBeenCalledWith(
+          "Session expirée : reconnectez-vous puis relancez l'audit."
+        )
+      )
+    })
+  })

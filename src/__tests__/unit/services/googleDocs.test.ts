@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw'
 import { STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockClients, mockPrestations, mockPaiements } from '../../mocks/data'
 import { formatCurrency } from '@/utils/currencyFormatter'
-import { generateFacture, generateRecu, generateTaxReport } from '@/services/googleDocs'
+import { generateFacture, generateRecu, generateTaxReport, extractDriveFileId, checkFileLinks } from '@/services/googleDocs'
 
 const DOCS_BASE = 'https://docs.googleapis.com/v1'
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
@@ -192,5 +192,163 @@ describe('googleDocs service', () => {
 
       openSpy.mockRestore()
     })
+  })
+})
+
+describe('extractDriveFileId', () => {
+  it('extracts id from /file/d/ and /document/d/ links', () => {
+    expect(extractDriveFileId('https://drive.google.com/file/d/1AbC_def-123xY/view?usp=sharing')).toBe('1AbC_def-123xY')
+    expect(extractDriveFileId('https://docs.google.com/document/d/1AbC_def-123xY/edit')).toBe('1AbC_def-123xY')
+  })
+
+  it('extracts id from ?id= and &id= params', () => {
+    expect(extractDriveFileId('https://drive.google.com/open?id=1AbC_def-123xY')).toBe('1AbC_def-123xY')
+    expect(extractDriveFileId('https://drive.google.com/uc?id=1AbC_def-123xY&export=download')).toBe('1AbC_def-123xY')
+  })
+
+  it('returns null for unrecognized links', () => {
+    expect(extractDriveFileId('https://example.com/foo')).toBeNull()
+    expect(extractDriveFileId('not a url')).toBeNull()
+    expect(extractDriveFileId('https://drive.google.com/file/d/short/view')).toBeNull()
+  })
+})
+
+describe('checkFileLinks', () => {
+  beforeEach(() => {
+    seedAuthAndConfig()
+  })
+
+  const fileIdUrl = (id: string) => `https://drive.google.com/file/d/${id}/view`
+
+  function link(partial: Partial<import('@/services/googleDocs').FileLinkToCheck> = {}) {
+    return {
+      reference: '2603010001',
+      client: 'Dupont SARL',
+      kind: 'facture' as const,
+      url: fileIdUrl('file-id-000001'),
+      ...partial,
+    }
+  }
+
+  function useFilesHandler(handler: (id: string) => HttpResponse | Promise<HttpResponse>) {
+    let count = 0
+    server.use(
+      http.get(`${DRIVE_BASE}/files/:id`, async ({ params }) => {
+        count++
+        return handler(params.id as string)
+      })
+    )
+    return () => count
+  }
+
+  it('maps 200 / trashed / 404 / 403 to the right statuses', async () => {
+    server.use(
+      http.get(`${DRIVE_BASE}/files/:id`, ({ params }) => {
+        const id = params.id as string
+        if (id === 'id-ok-000001') return HttpResponse.json({ id, trashed: false })
+        if (id === 'id-trashed01') return HttpResponse.json({ id, trashed: true })
+        if (id === 'id-missing01') return HttpResponse.json({ error: 'not found' }, { status: 404 })
+        if (id === 'id-forbid001') return HttpResponse.json({ error: 'forbidden' }, { status: 403 })
+        return HttpResponse.json({ id, trashed: false })
+      })
+    )
+
+    const results = await checkFileLinks([
+      link({ url: fileIdUrl('id-ok-000001') }),
+      link({ url: fileIdUrl('id-trashed01') }),
+      link({ url: fileIdUrl('id-missing01') }),
+      link({ url: fileIdUrl('id-forbid001') }),
+    ])
+
+    expect(results.map((r) => r.status)).toEqual(['ok', 'corbeille', 'introuvable', 'inaccessible'])
+  })
+
+  it('dedupes requests by file id and maps the result to every link', async () => {
+    const getCount = useFilesHandler((id) => HttpResponse.json({ id, trashed: false }))
+
+    const results = await checkFileLinks([
+      link({ reference: 'A' }),
+      link({ reference: 'B', kind: 'recu' }),
+      link({ url: fileIdUrl('other-id-0001') }),
+    ])
+
+    expect(getCount()).toBe(2)
+    expect(results.map((r) => r.status)).toEqual(['ok', 'ok', 'ok'])
+  })
+
+  it('marks unrecognized urls as lien_invalide without any request', async () => {
+    const getCount = useFilesHandler((id) => HttpResponse.json({ id }))
+
+    const results = await checkFileLinks([link({ url: 'https://example.com/not-a-drive-link' })])
+
+    expect(getCount()).toBe(0)
+    expect(results[0].status).toBe('lien_invalide')
+  })
+
+  it('throws the session-expired message on 401', async () => {
+    useFilesHandler(() => HttpResponse.json({ error: 'unauthorized' }, { status: 401 }))
+
+    await expect(checkFileLinks([link()])).rejects.toThrow(
+      "Session expirée : reconnectez-vous puis relancez l'audit."
+    )
+  })
+
+  it('retries once on 500 and succeeds', async () => {
+    let calls = 0
+    useFilesHandler((id) => {
+      calls++
+      return calls === 1
+        ? HttpResponse.json({ error: 'boom' }, { status: 500 })
+        : HttpResponse.json({ id, trashed: false })
+    })
+
+    const results = await checkFileLinks([link()])
+    expect(results[0].status).toBe('ok')
+    expect(calls).toBe(2)
+  }, 10000)
+
+  it('throws after two consecutive 500s', async () => {
+    useFilesHandler(() => HttpResponse.json({ error: 'boom' }, { status: 500 }))
+
+    await expect(checkFileLinks([link()])).rejects.toThrow(
+      'Vérification des fichiers impossible (erreur Drive 500)'
+    )
+  }, 10000)
+
+  it('reports progress per distinct file id, ending at total', async () => {
+    useFilesHandler((id) => HttpResponse.json({ id, trashed: false }))
+    const progress: [number, number][] = []
+
+    await checkFileLinks(
+      [link(), link({ kind: 'recu' }), link({ url: fileIdUrl('other-id-0001') })],
+      (done, total) => progress.push([done, total])
+    )
+
+    expect(progress).toHaveLength(2)
+    expect(progress.at(-1)).toEqual([2, 2])
+    expect(progress.every(([, total]) => total === 2)).toBe(true)
+  })
+
+  it('never exceeds 5 concurrent requests', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    server.use(
+      http.get(`${DRIVE_BASE}/files/:id`, async ({ params }) => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise((r) => setTimeout(r, 10))
+        inFlight--
+        return HttpResponse.json({ id: params.id, trashed: false })
+      })
+    )
+
+    const links = Array.from({ length: 12 }, (_, i) =>
+      link({ url: fileIdUrl(`file-id-${String(i).padStart(6, '0')}`) })
+    )
+    const results = await checkFileLinks(links)
+
+    expect(results).toHaveLength(12)
+    expect(maxInFlight).toBeLessThanOrEqual(5)
+    expect(maxInFlight).toBeGreaterThan(1)
   })
 })

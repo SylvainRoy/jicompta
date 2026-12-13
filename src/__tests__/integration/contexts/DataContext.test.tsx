@@ -900,6 +900,15 @@ describe('DataContext', () => {
       await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
     })
 
+    it('runs the audit without the Drive file-check option', async () => {
+      const { result } = await renderDataHook()
+      await act(async () => {
+        await result.current.addPrestation(mockPrestations[0])
+      })
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
+      expect(mockSheets.runDatabaseAudit).toHaveBeenCalledWith()
+    })
+
     it('runs the audit even when the mutation fails', async () => {
       mockSheets.addPrestation.mockRejectedValueOnce(new Error('sheet write failed'))
       const { result } = await renderDataHook()

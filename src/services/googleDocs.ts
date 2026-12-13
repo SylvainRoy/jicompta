@@ -752,3 +752,117 @@ export async function generateTaxReport(
 
   return `Rapport_Fiscal_${year}.html`;
 }
+
+// ==================== Drive file link verification ====================
+
+export type FileLinkStatus = 'ok' | 'introuvable' | 'corbeille' | 'inaccessible' | 'lien_invalide';
+
+export interface FileLinkToCheck {
+  reference: string;
+  client: string;
+  kind: 'facture' | 'recu';
+  url: string;
+}
+
+export interface FileLinkResult extends FileLinkToCheck {
+  status: FileLinkStatus;
+}
+
+const FILE_CHECK_CONCURRENCY = 5;
+const FILE_ID_PATTERN = '[A-Za-z0-9_-]{10,}';
+
+/**
+ * Extract a Drive file id from a share/open link.
+ * Supports /d/{id}/ paths (file, document, ...) and ?id={id} / &id={id} params.
+ */
+export function extractDriveFileId(url: string): string | null {
+  const pathMatch = url.match(new RegExp(`/d/(${FILE_ID_PATTERN})`));
+  if (pathMatch) return pathMatch[1];
+  const paramMatch = url.match(new RegExp(`[?&]id=(${FILE_ID_PATTERN})`));
+  return paramMatch ? paramMatch[1] : null;
+}
+
+/** Check one Drive file id via files.get (raw fetch — we need the status code). */
+async function checkOneFileId(id: string): Promise<FileLinkStatus> {
+  const user = loadAuthData();
+  if (!user) throw new Error('Not authenticated');
+
+  const doFetch = () =>
+    fetch(`${DRIVE_API_BASE}/files/${id}?fields=id,trashed&supportsAllDrives=true`, {
+      headers: { Authorization: `Bearer ${user.accessToken}` },
+    });
+
+  let response: Response;
+  try {
+    response = await doFetch();
+  } catch {
+    throw new Error('Vérification des fichiers impossible (erreur Drive réseau)');
+  }
+
+  if (response.status === 429 || response.status >= 500) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      response = await doFetch();
+    } catch {
+      throw new Error('Vérification des fichiers impossible (erreur Drive réseau)');
+    }
+  }
+
+  if (response.status === 401) {
+    throw new Error("Session expirée : reconnectez-vous puis relancez l'audit.");
+  }
+  if (response.status === 404) return 'introuvable';
+  if (response.status === 403) return 'inaccessible';
+  if (response.status === 429 || response.status >= 500) {
+    throw new Error(`Vérification des fichiers impossible (erreur Drive ${response.status})`);
+  }
+
+  const data = await response.json().catch(() => ({}));
+  return data.trashed ? 'corbeille' : 'ok';
+}
+
+/**
+ * Verify that every linked file still exists in Drive.
+ * Dedupes by file id (one request per distinct id), max 5 concurrent requests.
+ * API/network failures throw — they are never reported as missing files.
+ */
+export async function checkFileLinks(
+  links: FileLinkToCheck[],
+  onProgress?: (done: number, total: number) => void
+): Promise<FileLinkResult[]> {
+  const results = new Array<FileLinkResult>(links.length);
+  const linkIndexesById = new Map<string, number[]>();
+
+  links.forEach((link, i) => {
+    const id = extractDriveFileId(link.url);
+    if (!id) {
+      results[i] = { ...link, status: 'lien_invalide' };
+      return;
+    }
+    const list = linkIndexesById.get(id);
+    if (list) list.push(i);
+    else linkIndexesById.set(id, [i]);
+  });
+
+  const uniqueIds = [...linkIndexesById.keys()];
+  const total = uniqueIds.length;
+  let done = 0;
+
+  const worker = async () => {
+    let id: string | undefined;
+    while ((id = uniqueIds.shift()) !== undefined) {
+      const status = await checkOneFileId(id);
+      for (const i of linkIndexesById.get(id)!) {
+        results[i] = { ...links[i], status };
+      }
+      done++;
+      onProgress?.(done, total);
+    }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(FILE_CHECK_CONCURRENCY, total) }, () => worker())
+  );
+
+  return results;
+}
