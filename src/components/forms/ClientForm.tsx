@@ -35,10 +35,8 @@ export default function ClientForm({ client, onSubmit, onCancel }: ClientFormPro
       newErrors.nom = 'Le nom est obligatoire';
     }
 
-    // Email (required and valid)
-    if (!isRequired(formData.email)) {
-      newErrors.email = 'L\'email est obligatoire';
-    } else if (!isValidEmail(formData.email)) {
+    // Email (optional but must be valid if provided)
+    if (formData.email.trim() && !isValidEmail(formData.email.trim())) {
       newErrors.email = 'Format d\'email invalide';
     }
 
@@ -109,7 +107,6 @@ export default function ClientForm({ client, onSubmit, onCancel }: ClientFormPro
         value={formData.email}
         onChange={(e) => handleChange('email', e.target.value)}
         error={errors.email}
-        required
         placeholder="email@exemple.com"
         disabled={isSubmitting}
       />

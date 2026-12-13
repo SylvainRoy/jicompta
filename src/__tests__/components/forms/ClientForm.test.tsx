@@ -59,8 +59,8 @@ describe('ClientForm', () => {
   })
 
   // NOTE on native HTML5 validation:
-  // The nom input has `required` and the email input has both `required` and
-  // `type="email"`. jsdom enforces native constraint validation, which can
+  // The nom input has `required` and the email input has `type="email"`.
+  // jsdom enforces native constraint validation, which can
   // block the submit event before the component's own validateForm() runs.
   // For tests that exercise the component-level validation on empty /
   // malformed values, we use fireEvent.submit() on the <form> directly,
@@ -77,15 +77,28 @@ describe('ClientForm', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
-  it('shows required error for empty email on submit', async () => {
+  it('submits with an empty email (email is optional)', async () => {
     render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
 
     fireEvent.change(nomInput(), { target: { value: 'Test Client' } })
     // Leave email empty
     submitForm()
 
-    expect(screen.getByText("L'email est obligatoire")).toBeInTheDocument()
-    expect(onSubmit).not.toHaveBeenCalled()
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ nom: 'Test Client', email: '' })
+    )
+    expect(screen.queryByText("L'email est obligatoire")).not.toBeInTheDocument()
+    expect(screen.queryByText("Format d'email invalide")).not.toBeInTheDocument()
+  })
+
+  it('does not mark the Email field as required', () => {
+    render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
+
+    expect(emailInput()).not.toBeRequired()
+    expect(screen.getByText('Email').closest('label')!.textContent).not.toContain('*')
+    // Nom stays required for comparison
+    expect(screen.getByText('Nom').closest('label')!.textContent).toContain('*')
   })
 
   it('shows validation error for invalid email format', async () => {
@@ -145,20 +158,22 @@ describe('ClientForm', () => {
     const user = userEvent.setup()
     render(<ClientForm onSubmit={onSubmit} onCancel={onCancel} />)
 
-    // Submit empty form via fireEvent.submit to bypass native validation
-    // and trigger the component's own error messages.
+    // Submit form with empty nom and invalid email via fireEvent.submit to
+    // bypass native validation and trigger the component's own error messages.
+    fireEvent.change(emailInput(), { target: { value: 'pas-un-email' } })
     submitForm()
     expect(screen.getByText('Le nom est obligatoire')).toBeInTheDocument()
-    expect(screen.getByText("L'email est obligatoire")).toBeInTheDocument()
+    expect(screen.getByText("Format d'email invalide")).toBeInTheDocument()
 
     // Type in nom field — its error should clear, email error should remain
     await user.type(nomInput(), 'A')
     expect(screen.queryByText('Le nom est obligatoire')).not.toBeInTheDocument()
-    expect(screen.getByText("L'email est obligatoire")).toBeInTheDocument()
+    expect(screen.getByText("Format d'email invalide")).toBeInTheDocument()
 
     // Type in email field — its error should clear
+    await user.clear(emailInput())
     await user.type(emailInput(), 'a')
-    expect(screen.queryByText("L'email est obligatoire")).not.toBeInTheDocument()
+    expect(screen.queryByText("Format d'email invalide")).not.toBeInTheDocument()
   })
 
   it('calls onSubmit with correct trimmed data on valid form', async () => {
