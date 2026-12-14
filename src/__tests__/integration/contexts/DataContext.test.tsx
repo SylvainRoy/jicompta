@@ -714,6 +714,31 @@ describe('DataContext', () => {
       await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(2))
     })
 
+    it('does not audit the prior repository mode while loading a safe-mode-off repository', async () => {
+      mockSheets.runDatabaseAudit
+        .mockResolvedValueOnce(cleanReport)
+        .mockResolvedValue(errorReport)
+      const { result, rerender } = renderHook(() => useData(), { wrapper })
+      await waitFor(() => expect(result.current.dataReady).toBe(true))
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1))
+
+      mockSetup.getSafeMode.mockResolvedValue(false)
+      hoisted.configValue.config = {
+        ...hoisted.configValue.config,
+        spreadsheetId: 'safe-mode-off-spreadsheet',
+      }
+      await act(async () => rerender())
+
+      await waitFor(() => {
+        expect(result.current.dataReady).toBe(true)
+        expect(result.current.safeMode).toBe(false)
+      })
+      await act(async () => { await Promise.resolve() })
+
+      expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText(/Contactez immédiatement le support/)).not.toBeInTheDocument()
+    })
+
     it('runs the audit after addPrestation', async () => {
       const { result } = await renderDataHook()
       await act(async () => {
