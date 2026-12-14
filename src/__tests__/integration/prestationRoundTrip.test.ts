@@ -67,7 +67,7 @@ beforeEach(() => {
 afterEach(() => setRetryBaseDelay(API_LIMITS.RETRY_DELAY));
 
 describe('transaction-backed prestation writes', () => {
-  it('appends a readable row with appendCells and a generated entity ID', async () => {
+  it('inserts a readable row starting at column A with appendCells and a generated entity ID', async () => {
     emulator.setAppendColumnShift(5);
     const initial = await loadSnapshot({ forWrite: true });
     const outcome = await addPrestation({
@@ -80,6 +80,7 @@ describe('transaction-backed prestation writes', () => {
     }, true);
 
     expect(emulator.batchUpdateCalls).toHaveLength(1);
+    expect(emulator.raw('Prestation')[2][0]).toBe('2026-04-10');
     expect(emulator.raw('Prestation')[2].slice(0, 8)).toEqual([
       '2026-04-10',
       'Client A',
@@ -94,6 +95,58 @@ describe('transaction-backed prestation writes', () => {
     expect(outcome.snapshot.prestations[1].id).toBeTruthy();
     expect(initial.meta.revision).toBe(0);
     expect(outcome.snapshot.meta.revision).toBe(1);
+  });
+
+  it('keeps an addition readable after a soft-deleted row', async () => {
+    emulator.setSheet('Prestation', PRESTATIONS, [
+      ['2026-04-08', 'Client A', 'Conseil', 100, '', false, '', 'prestation-a'],
+      ['2026-04-09', 'Client A', 'Conseil', 50, '', false, '', 'prestation-b'],
+    ]);
+    clearColumnMapCache();
+    const snapshot = await loadSnapshot({ forWrite: true });
+
+    await deletePrestation(snapshot.prestations[0], false);
+    await addPrestation({
+      date: '2026-04-10',
+      nom_client: 'Client A',
+      type_prestation: 'Conseil',
+      montant: 125,
+      associatif: false,
+    }, false);
+
+    expect(emulator.raw('Prestation')[1].slice(0, 8)).toEqual(Array(8).fill(''));
+    expect(emulator.raw('Prestation')[2][0]).toBe('2026-04-09');
+    expect(emulator.raw('Prestation')[3][0]).toBe('2026-04-10');
+    const refreshed = await loadSnapshot();
+    expect(refreshed.prestations.map((prestation) => prestation.id)).toEqual([
+      'prestation-b',
+      expect.any(String),
+    ]);
+  });
+
+  it('keeps sequential additions readable', async () => {
+    await addPrestation({
+      date: '2026-04-10',
+      nom_client: 'Client A',
+      type_prestation: 'Conseil',
+      montant: 125,
+      associatif: false,
+    }, false);
+    await addPrestation({
+      date: '2026-04-11',
+      nom_client: 'Client A',
+      type_prestation: 'Conseil',
+      montant: 150,
+      associatif: false,
+    }, false);
+
+    const refreshed = await loadSnapshot();
+    expect(refreshed.prestations.map((prestation) => prestation.date)).toEqual([
+      '2026-04-08',
+      '2026-04-10',
+      '2026-04-11',
+    ]);
+    expect(emulator.batchUpdateCalls).toHaveLength(2);
   });
 
   it('clears a prestation atomically without shifting later rows', async () => {

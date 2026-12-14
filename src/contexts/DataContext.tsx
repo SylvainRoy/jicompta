@@ -264,6 +264,7 @@ export function DataProvider({ children }: DataProviderProps) {
 
   const applyTransactionSnapshot = useCallback((snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => {
     refreshGeneration.current += 1;
+    loadedForKeyRef.current = dataKey;
     dataReadyRef.current = true;
     setState((prev) => ({
       ...prev,
@@ -276,7 +277,7 @@ export function DataProvider({ children }: DataProviderProps) {
       error: null,
       dataReady: true,
     }));
-  }, []);
+  }, [dataKey]);
 
   const executeMutation = useCallback(async <T,>(
     operation: () => Promise<MutationOutcome<T>>,
@@ -457,11 +458,14 @@ export function DataProvider({ children }: DataProviderProps) {
     kind: 'facture' | 'recu'
   ): Promise<string> => {
     assertDataReady();
-    const existingUrl = paiement[kind];
-    if (existingUrl) return existingUrl;
-
     let generatedUrl: string | undefined;
     try {
+      if (kind === 'recu' && !paiement.date_encaissement?.trim()) {
+        throw new Error('Un reçu ne peut être généré que pour un paiement encaissé.');
+      }
+      const existingUrl = paiement[kind];
+      if (existingUrl) return existingUrl;
+
       const client = state.clients.find((item) => item.nom === paiement.client);
       if (!client) throw new Error('Client introuvable pour ce paiement.');
       const prestations = state.prestations.filter((item) => item.paiement_id === paiement.reference);

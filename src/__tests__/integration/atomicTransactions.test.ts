@@ -8,14 +8,17 @@ import {
   addDepense,
   addPaiement,
   addPrestation,
+  addTypePrestation,
   deleteClient,
   deletePaiement,
   deletePrestation,
+  deleteTypePrestation,
   DocumentAlreadyExistsError,
   setPaiementDocument,
   updatePaiement,
   updateClient,
   updatePrestation,
+  updateTypePrestation,
 } from '@/services/mutations';
 import {
   runTransaction,
@@ -60,6 +63,13 @@ const JOURNAL_HEADERS = [
 
 type Cell = string | number | boolean;
 type Row = Cell[];
+type SeedOptions = {
+  prestations?: Row[];
+  paiements?: Row[];
+  lastReference?: string;
+  prestationHeaders?: string[];
+  paiementHeaders?: string[];
+};
 
 function seedAuthAndConfig(): void {
   localStorage.setItem(
@@ -84,13 +94,7 @@ function paymentRow(
 
 function seedSheets(
   emulator: SheetsEmulator,
-  options: {
-    prestations?: Row[];
-    paiements?: Row[];
-    lastReference?: string;
-    prestationHeaders?: string[];
-    paiementHeaders?: string[];
-  } = {}
+  options: SeedOptions = {}
 ): void {
   emulator.setSheet('Clients', CLIENT_HEADERS, [
     ['Client A', 'client@example.fr', '', '', '', 'client-a'],
@@ -115,6 +119,13 @@ function seedSheets(
     ['revision', '0'],
     ['last_paiement_reference', options.lastReference || ''],
   ]);
+}
+
+function resetSheets(options: SeedOptions = {}): void {
+  clearColumnMapCache();
+  emulator = new SheetsEmulator();
+  seedSheets(emulator, options);
+  server.use(...emulator.handlers());
 }
 
 let emulator: SheetsEmulator;
@@ -170,6 +181,286 @@ describe('atomic transactions', () => {
     expect(emulator.raw('Paiement')).toHaveLength(1);
     expect(emulator.raw('Prestation')[1][4]).toBe('');
     expect(emulator.raw('_Meta')[2][1]).toBe('0');
+  });
+
+  it.each(['Mon compte', 'MON COMPTE', 'Món compte', 'MÓN COMPTE'])(
+    'refuses the reserved client name %s without writing',
+    async (nom) => {
+      await expect(addClient({ nom, email: '' }, false)).rejects.toBeInstanceOf(
+        TransactionRejectedError
+      );
+      expect(emulator.batchUpdateCalls).toHaveLength(0);
+    }
+  );
+
+  it.each(['client a', 'CLIENT A', 'CLÍENT Á'])(
+    'refuses a duplicate client name %s without writing',
+    async (nom) => {
+      await expect(addClient({ nom, email: '' }, false)).rejects.toBeInstanceOf(
+        TransactionRejectedError
+      );
+      expect(emulator.batchUpdateCalls).toHaveLength(0);
+    }
+  );
+
+  it.each(['mon compte', 'Món compte'])(
+    'refuses renaming a client to the reserved name %s without writing',
+    async (nom) => {
+      const original = (await loadSnapshot({ forWrite: true })).clients[0];
+      await expect(updateClient(original, { ...original, nom }, false)).rejects.toBeInstanceOf(
+        TransactionRejectedError
+      );
+      expect(emulator.batchUpdateCalls).toHaveLength(0);
+    }
+  );
+
+  it('refuses renaming a client to another client name without writing', async () => {
+    const original = (await loadSnapshot({ forWrite: true })).clients[0];
+    emulator.setSheet('Clients', CLIENT_HEADERS, [
+      ['Client A', 'client@example.fr', '', '', '', 'client-a'],
+      ['Client B', '', '', '', '', 'client-b'],
+    ]);
+
+    await expect(
+      updateClient(original, { ...original, nom: 'client b' }, false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('allows a client to keep its name without cascading reference updates', async () => {
+    emulator.setSheet('Paiement', PAIEMENT_HEADERS, [
+      paymentRow('2604080001', 'Client A', 100, '', 'payment-a'),
+    ]);
+    emulator.setSheet('Depense', DEPENSE_HEADERS, [
+      ['2026-04-08', 'Client A', 20, 'Frais', 'expense-a'],
+    ]);
+    const original = (await loadSnapshot({ forWrite: true })).clients[0];
+
+    const outcome = await updateClient(
+      original,
+      { ...original, telephone: '0600000000' },
+      false
+    );
+
+    expect(outcome.result).toEqual({ prestations: 0, paiements: 0, depenses: 0 });
+    expect(emulator.raw('Prestation')[1][1]).toBe('Client A');
+    expect(emulator.raw('Paiement')[1][1]).toBe('Client A');
+    expect(emulator.raw('Depense')[1][1]).toBe('Client A');
+    const requests = emulator.batchUpdateCalls[0].requests as {
+      updateCells?: unknown;
+      appendCells?: unknown;
+    }[];
+    expect(requests.filter((request) => request.updateCells)).toHaveLength(2);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(1);
+  });
+
+  it.each(['conseil', 'CONSEIL', 'Cónseil'])(
+    'refuses a duplicate type name %s without writing',
+    async (nom) => {
+      await expect(
+        addTypePrestation({ nom, montant_suggere: 100 }, false)
+      ).rejects.toBeInstanceOf(TransactionRejectedError);
+      expect(emulator.batchUpdateCalls).toHaveLength(0);
+    }
+  );
+
+  it('refuses deleting a type used by a prestation without writing', async () => {
+    const type = (await loadSnapshot({ forWrite: true })).typesPrestations[0];
+    await expect(deleteTypePrestation(type, false)).rejects.toBeInstanceOf(
+      TransactionRejectedError
+    );
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('deletes a type with no prestation references', async () => {
+    resetSheets({ prestations: [] });
+    const type = (await loadSnapshot({ forWrite: true })).typesPrestations[0];
+
+    await deleteTypePrestation(type, false);
+
+    expect(emulator.raw('TypeDePrestation')[1].slice(0, 3)).toEqual(['', '', '']);
+    expect(emulator.raw('Journal')).toHaveLength(2);
+    expect(emulator.batchUpdateCalls).toHaveLength(1);
+  });
+
+  it('refuses renaming a type to another type name without writing', async () => {
+    emulator.setSheet('TypeDePrestation', TYPE_HEADERS, [
+      ['Conseil', 100, 'type-a'],
+      ['Atelier', 50, 'type-b'],
+    ]);
+    const original = (await loadSnapshot({ forWrite: true })).typesPrestations[0];
+
+    await expect(
+      updateTypePrestation(original, { ...original, nom: 'atelier' }, false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it.each([
+    {
+      field: 'client',
+      prestation: {
+        date: '2026-04-09',
+        nom_client: 'Unknown client',
+        type_prestation: 'Conseil',
+        montant: 100,
+        associatif: false,
+      },
+    },
+    {
+      field: 'type',
+      prestation: {
+        date: '2026-04-09',
+        nom_client: 'Client A',
+        type_prestation: 'Unknown type',
+        montant: 100,
+        associatif: false,
+      },
+    },
+    {
+      field: 'date',
+      prestation: {
+        date: 'not-a-date',
+        nom_client: 'Client A',
+        type_prestation: 'Conseil',
+        montant: 100,
+        associatif: false,
+      },
+    },
+    {
+      field: 'amount',
+      prestation: {
+        date: '2026-04-09',
+        nom_client: 'Client A',
+        type_prestation: 'Conseil',
+        montant: 0,
+        associatif: false,
+      },
+    },
+  ])('refuses a prestation with an invalid $field without writing', async ({ prestation }) => {
+    await expect(addPrestation(prestation, false)).rejects.toBeInstanceOf(
+      TransactionRejectedError
+    );
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses adding a type with a non-positive suggested amount without writing', async () => {
+    await expect(
+      addTypePrestation({ nom: 'New type', montant_suggere: 0 }, false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses updating a prestation to a non-positive amount without writing', async () => {
+    const original = (await loadSnapshot({ forWrite: true })).prestations[0];
+    await expect(
+      updatePrestation(original, { ...original, montant: 0 }, false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses updating a prestation linked in the fresh snapshot without writing', async () => {
+    emulator.setSheet('Prestation', PRESTATION_HEADERS, [[
+      '2026-04-08', 'Client A', 'Conseil', 100, '2604080001', false, '', 'prestation-a',
+    ]]);
+    const original = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await expect(
+      updatePrestation(original, { ...original, montant: 150 }, false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses deleting a prestation linked in the fresh snapshot without writing', async () => {
+    emulator.setSheet('Prestation', PRESTATION_HEADERS, [[
+      '2026-04-08', 'Client A', 'Conseil', 100, '2604080001', false, '', 'prestation-a',
+    ]]);
+    const original = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await expect(deletePrestation(original, false)).rejects.toBeInstanceOf(
+      TransactionRejectedError
+    );
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses a payment containing an associatif prestation without writing', async () => {
+    resetSheets({
+      prestations: [
+        ['2026-04-08', 'Client A', 'Conseil', 100, '', true, '', 'prestation-a'],
+      ],
+    });
+    const prestation = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await expect(
+      addPaiement({ client: 'Client A' }, [prestation], false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses a payment whose prestation belongs to another client without writing', async () => {
+    emulator.setSheet('Clients', CLIENT_HEADERS, [
+      ['Client A', 'client@example.fr', '', '', '', 'client-a'],
+      ['Client B', 'client-b@example.fr', '', '', '', 'client-b'],
+    ]);
+    emulator.setSheet('Prestation', PRESTATION_HEADERS, [[
+      '2026-04-08', 'Client B', 'Conseil', 100, '', false, '', 'prestation-a',
+    ]]);
+    const original = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await expect(
+      addPaiement({ client: 'Client A' }, [original], false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses selecting the same prestation twice without writing', async () => {
+    const prestation = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await expect(
+      addPaiement({ client: 'Client A' }, [prestation, prestation], false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses a payment for an unknown client without writing', async () => {
+    const prestation = (await loadSnapshot({ forWrite: true })).prestations[0];
+    await expect(
+      addPaiement({ client: 'Unknown client' }, [prestation], false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses a payment with no selected prestations without writing', async () => {
+    await expect(
+      addPaiement({ client: 'Client A' }, [], false)
+    ).rejects.toBeInstanceOf(TransactionRejectedError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses deleting a client referenced only by a payment without writing', async () => {
+    resetSheets({
+      prestations: [],
+      paiements: [paymentRow('2604080001', 'Client A', 100, '', 'payment-a')],
+    });
+    const client = (await loadSnapshot({ forWrite: true })).clients[0];
+
+    await expect(deleteClient(client, false)).rejects.toBeInstanceOf(
+      TransactionRejectedError
+    );
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
+  it('refuses deleting a client referenced only by an expense without writing', async () => {
+    resetSheets({ prestations: [] });
+    emulator.setSheet('Depense', DEPENSE_HEADERS, [
+      ['2026-04-08', 'Client A', 20, 'Frais', 'expense-a'],
+    ]);
+    const client = (await loadSnapshot({ forWrite: true })).clients[0];
+
+    await expect(deleteClient(client, false)).rejects.toBeInstanceOf(
+      TransactionRejectedError
+    );
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
   it('preserves custom columns beyond Z when updating prestations and payments', async () => {
@@ -409,6 +700,7 @@ describe('atomic transactions', () => {
       'Le montant de la prestation « Conseil illisible » est illisible.'
     );
     expect(emulator.raw('Paiement')).toHaveLength(1);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
   it('rejects a prestation that became linked after selection', async () => {
@@ -420,6 +712,7 @@ describe('atomic transactions', () => {
     await expect(
       addPaiement({ client: 'Client A' }, [snapshot.prestations[0]], false)
     ).rejects.toBeInstanceOf(StaleDataError);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
     expect(emulator.raw('Paiement')).toHaveLength(1);
     expect(emulator.raw('_Meta')[2][1]).toBe('0');
   });
@@ -556,6 +849,44 @@ describe('atomic transactions', () => {
     expect(emulator.raw('Paiement')[1][1]).toBe('Nouvelle Cliente');
     expect(emulator.raw('Depense')[1][1]).toBe('Nouvelle Cliente');
     expect(emulator.batchUpdateCalls).toHaveLength(1);
+    expect(emulator.raw('Journal')).toHaveLength(5);
+    const requests = emulator.batchUpdateCalls[0].requests as {
+      appendCells?: { rows?: unknown[] };
+    }[];
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(1);
+    expect(
+      requests.find((request) => request.appendCells)?.appendCells?.rows
+    ).toHaveLength(4);
+  });
+
+  it('journals a type rename once per changed row in the same batch', async () => {
+    resetSheets({
+      prestations: [
+        ['2026-04-08', 'Client A', 'Conseil', 100, '', false, '', 'prestation-a'],
+        ['2026-04-09', 'Client A', ' conseil ', 50, '', false, '', 'prestation-b'],
+      ],
+    });
+    const original = (await loadSnapshot({ forWrite: true })).typesPrestations[0];
+
+    const outcome = await updateTypePrestation(
+      original,
+      { ...original, nom: 'Formation' },
+      false
+    );
+
+    expect(outcome.result).toEqual({ prestations: 2 });
+    expect(emulator.raw('Prestation').slice(1).map((row) => row[2])).toEqual([
+      'Formation',
+      'Formation',
+    ]);
+    expect(emulator.raw('Journal')).toHaveLength(4);
+    expect(emulator.batchUpdateCalls).toHaveLength(1);
+    const requests = emulator.batchUpdateCalls[0].requests as {
+      appendCells?: { rows?: unknown[] };
+    }[];
+    expect(
+      requests.find((request) => request.appendCells)?.appendCells?.rows
+    ).toHaveLength(3);
   });
 
   it('refuses stale updates and protects against row replacement', async () => {
@@ -753,6 +1084,7 @@ describe('atomic transactions', () => {
     await expect(deletePaiement(outcome.snapshot.paiements[0], true)).rejects.toThrow(
       'Un paiement encaissé ne peut pas être supprimé.'
     );
+    expect(emulator.batchUpdateCalls).toHaveLength(1);
     expect(emulator.raw('Paiement')[2][8]).toBe('paid-id');
   });
 });
