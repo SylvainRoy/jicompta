@@ -118,7 +118,11 @@ function backupSheets(legacy = false): SheetValues {
   };
 }
 
-function installEmulator(emulator: SheetsEmulator, source: SheetValues) {
+function installEmulator(
+  emulator: SheetsEmulator,
+  source: SheetValues,
+  afterSafetyCopy?: () => void
+) {
   let backupCopies = 0;
   server.use(...emulator.handlers());
   server.use(
@@ -140,6 +144,7 @@ function installEmulator(emulator: SheetsEmulator, source: SheetValues) {
     }),
     http.post(`${DRIVE_BASE}/files/:id/copy`, async () => {
       backupCopies++;
+      afterSafetyCopy?.();
       return HttpResponse.json({
         id: `safety-backup-${backupCopies}`,
         createdTime: '2026-06-11T12:00:00Z',
@@ -255,6 +260,22 @@ describe('safe backup restore', () => {
 
     expect(getBackupCopies()).toBe(1);
     expect(emulator.raw('Clients')).toEqual(before);
+  });
+
+  it('keeps the safety backup and aborts when the live revision changes before the write', async () => {
+    const updateRevision = () => {
+      const meta = emulator.raw('_Meta');
+      meta.find((row) => row[0] === 'revision')![1] = '5';
+      emulator.setSheet('_Meta', meta[0] as string[], meta.slice(1));
+    };
+    getBackupCopies = installEmulator(emulator, backupSheets(), updateRevision);
+
+    await expect(
+      restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId)
+    ).rejects.toThrow('La base a été modifiée pendant la restauration. Réessayez.');
+
+    expect(getBackupCopies()).toBe(1);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
   it('clears data rows but keeps the current header for sheets missing from a backup', async () => {

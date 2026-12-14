@@ -1237,6 +1237,20 @@ function rawSnapshotSheet(values: unknown[][] | undefined, fallbackHeaders: stri
   return { headers, columns, rows: rows.slice(1) };
 }
 
+async function readSpreadsheetRevision(spreadsheetId: string): Promise<number> {
+  const response = await sheetsRequest(
+    `/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent('_Meta!A1:B')}`
+  );
+  let revision = '0';
+  (response.values || []).forEach((row: unknown[]) => {
+    if (String(row[0] ?? '').trim().toLowerCase() === 'revision') {
+      revision = String(row[1] ?? '0');
+    }
+  });
+  const parsed = Number.parseInt(revision, 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
   const spreadsheet = await sheetsRequest(
     `/${encodeURIComponent(backupId)}?fields=sheets.properties(title)`
@@ -1448,6 +1462,7 @@ export async function restoreFromBackup(
     if (backup.meta.schemaVersion > LATEST_SCHEMA_VERSION) {
       throw new Error("Cette sauvegarde utilise un schéma plus récent. Mettez l'application à jour.");
     }
+    const revisionBeforeBackup = await readSpreadsheetRevision(currentSpreadsheetId);
     const safetyBackup = await createBackup(
       currentSpreadsheetId,
       getConfigValue('folderComptabiliteId')
@@ -1597,6 +1612,10 @@ export async function restoreFromBackup(
       },
     });
 
+    const revisionBeforeWrite = await readSpreadsheetRevision(currentSpreadsheetId);
+    if (revisionBeforeWrite !== revisionBeforeBackup) {
+      throw new Error('La base a été modifiée pendant la restauration. Réessayez.');
+    }
     await sheetsRequest(
       `/${encodeURIComponent(currentSpreadsheetId)}:batchUpdate`,
       'POST',
