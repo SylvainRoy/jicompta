@@ -83,7 +83,7 @@ interface DataProviderProps {
 }
 
 export function DataProvider({ children }: DataProviderProps) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { isConfigured, config } = useConfig();
   const {
     error: notifyError,
@@ -91,7 +91,9 @@ export function DataProvider({ children }: DataProviderProps) {
     warning: notifyWarning,
   } = useNotification();
   const migrationsRunFor = useRef<string | null>(null);
+  const loadedForKeyRef = useRef<string | null>(null);
   const dataReadyRef = useRef(false);
+  const dataKey = `${user?.email || ''}|${config?.spreadsheetId || ''}`;
   const [safeMode, setSafeModeState] = useState<boolean>(true);
   const safeModeRef = useRef<boolean>(true);
   const [safeModeAlert, setSafeModeAlert] = useState<AuditReport | null>(null);
@@ -132,8 +134,23 @@ export function DataProvider({ children }: DataProviderProps) {
   // Declare refreshAll first (hoisted for use in useEffect)
   const refreshAll = useCallback(async () => {
     const generation = ++refreshGeneration.current;
-    dataReadyRef.current = false;
-    setState((prev) => ({ ...prev, isLoading: true, dataReady: false }));
+    const dataKeyChanged = loadedForKeyRef.current !== dataKey;
+    const canKeepDataReady = !dataKeyChanged && dataReadyRef.current;
+    if (!canKeepDataReady) dataReadyRef.current = false;
+    setState((prev) => ({
+      ...prev,
+      ...(dataKeyChanged
+        ? {
+            clients: [],
+            typesPrestations: [],
+            prestations: [],
+            paiements: [],
+            depenses: [],
+          }
+        : {}),
+      isLoading: true,
+      dataReady: canKeepDataReady,
+    }));
 
     try {
       // Verify environment access & run migrations before first data load
@@ -163,6 +180,7 @@ export function DataProvider({ children }: DataProviderProps) {
 
       if (generation !== refreshGeneration.current) return;
 
+      loadedForKeyRef.current = dataKey;
       if (config?.spreadsheetId) {
         setSafeModeState(safeModeValue);
         safeModeRef.current = safeModeValue;
@@ -182,6 +200,7 @@ export function DataProvider({ children }: DataProviderProps) {
       }));
     } catch (error) {
       if (generation !== refreshGeneration.current) return;
+      migrationsRunFor.current = null;
       const message = error instanceof Error ? error.message : 'Failed to load data';
       dataReadyRef.current = false;
       setState((prev) => ({
@@ -193,7 +212,7 @@ export function DataProvider({ children }: DataProviderProps) {
       notifyError(message);
       throw error instanceof Error ? error : new Error(message);
     }
-  }, [notifyError, runMigrationsIfNeeded, config]);
+  }, [notifyError, runMigrationsIfNeeded, config, dataKey]);
 
   // ==================== MODE SECURISE ====================
 

@@ -212,6 +212,14 @@ async function renderDataHook() {
 describe('DataContext', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    hoisted.authValue.user = {
+      ...hoisted.authValue.user,
+      email: 'test@example.com',
+    }
+    hoisted.configValue.config = {
+      ...hoisted.configValue.config,
+      spreadsheetId: 'mock-spreadsheet-id',
+    }
     setupDefaultMocks()
   })
 
@@ -271,6 +279,89 @@ describe('DataContext', () => {
         )
       })
       expect(mockMutations.addClient).not.toHaveBeenCalled()
+    })
+
+    it('allows mutations during a refresh of the loaded account and spreadsheet', async () => {
+      const { result } = await renderDataHook()
+      let resolveBackgroundRefresh: (
+        snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>
+      ) => void = () => {}
+      mockSheets.loadSnapshot.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveBackgroundRefresh = resolve
+        })
+      )
+
+      let backgroundRefresh: Promise<void> = Promise.resolve()
+      act(() => {
+        backgroundRefresh = result.current.refreshAll()
+      })
+      await waitFor(() => expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(2))
+
+      expect(result.current.isLoading).toBe(true)
+      expect(result.current.dataReady).toBe(true)
+
+      await act(async () => {
+        await result.current.addClient({ nom: 'Added during refresh', email: '' })
+      })
+
+      expect(mockSheets.addClient).toHaveBeenCalledWith({
+        nom: 'Added during refresh',
+        email: '',
+      })
+
+      await act(async () => {
+        resolveBackgroundRefresh({
+          clients: [...mockClients],
+          typesPrestations: [...mockTypesPrestations],
+          prestations: [...mockPrestations],
+          paiements: [...mockPaiements],
+          depenses: [...mockDepenses],
+          sheets: {} as Awaited<ReturnType<typeof sheetsService.loadSnapshot>>['sheets'],
+        })
+        await backgroundRefresh
+      })
+    })
+
+    it('clears data when the account and spreadsheet change before a failed load', async () => {
+      const { result, rerender } = await renderDataHook()
+      expect(result.current.clients).toHaveLength(3)
+
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Account B load failed'))
+      hoisted.authValue.user = {
+        ...hoisted.authValue.user,
+        email: 'account-b@example.com',
+      }
+      hoisted.configValue.config = {
+        ...hoisted.configValue.config,
+        spreadsheetId: 'account-b-spreadsheet',
+      }
+
+      await act(async () => {
+        rerender()
+      })
+      await waitFor(() => expect(result.current.error).toBe('Account B load failed'))
+
+      expect(result.current.clients).toEqual([])
+      expect(result.current.typesPrestations).toEqual([])
+      expect(result.current.prestations).toEqual([])
+      expect(result.current.paiements).toEqual([])
+      expect(result.current.depenses).toEqual([])
+      expect(result.current.dataReady).toBe(false)
+      expect(mockNotifyError).toHaveBeenCalledWith('Account B load failed')
+    })
+
+    it('reruns migrations after a refresh fails', async () => {
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Missing column'))
+      const { result } = await renderDataHook()
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await result.current.refreshAll()
+      })
+
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(2)
+      expect(result.current.dataReady).toBe(true)
     })
 
     it('applies only the latest-started refresh when responses arrive out of order', async () => {

@@ -25,9 +25,11 @@ describe('formatCurrency', () => {
     expect(result).toMatch(/500,00 €/)
   })
 
-  it('returns 0,00 for NaN input', () => {
-    expect(formatCurrency('abc')).toBe('0,00 €')
-    expect(formatCurrency(NaN)).toBe('0,00 €')
+  it('returns Montant illisible for non-finite input', () => {
+    expect(formatCurrency('abc')).toBe('Montant illisible')
+    expect(formatCurrency(NaN)).toBe('Montant illisible')
+    expect(formatCurrency(Infinity)).toBe('Montant illisible')
+    expect(formatCurrency(-Infinity)).toBe('Montant illisible')
   })
 
   it('excludes euro symbol when includeCurrency is false', () => {
