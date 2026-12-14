@@ -4,7 +4,18 @@
  */
 
 import { loadAuthData } from './googleAuth';
-import { clearColumnMapCache } from './googleSheets';
+import { SHEET_TABS } from '@/constants';
+import { auditDatabaseReport, type AuditReport } from '@/utils/auditDatabase';
+import {
+  clearColumnMapCache,
+  loadSnapshot,
+  parseSnapshotValues,
+  toCellData,
+  type DataSheetTab,
+  type SnapshotSheet,
+  type WriteSnapshot,
+} from './googleSheets';
+import { withWriteLock } from './writeLock';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -1177,6 +1188,155 @@ export interface Backup {
   time: string; // HHMMSS format extracted from name
 }
 
+export interface BackupPreview {
+  report: AuditReport;
+  schemaVersion: number;
+  counts: {
+    clients: number;
+    typesPrestations: number;
+    prestations: number;
+    paiements: number;
+    depenses: number;
+  };
+}
+
+interface BackupSnapshot {
+  snapshot: ReturnType<typeof parseSnapshotValues>;
+  valuesByTab: Partial<Record<DataSheetTab, unknown[][]>>;
+  meta: { schemaVersion: number; lastPaiementReference: string };
+  metaSheet: SnapshotSheet;
+  journal: SnapshotSheet;
+}
+
+const RESTORABLE_SHEETS = [
+  SHEET_TABS.CLIENTS,
+  SHEET_TABS.TYPE_PRESTATION,
+  SHEET_TABS.PRESTATION,
+  SHEET_TABS.PAIEMENT,
+  SHEET_TABS.DEPENSE,
+] as const;
+
+function rawSnapshotSheet(values: unknown[][] | undefined, fallbackHeaders: string[]): SnapshotSheet {
+  const rows = values || [];
+  const headers = rows.length
+    ? rows[0].map((value) => String(value ?? ''))
+    : fallbackHeaders;
+  const columns: Record<string, number> = {};
+  headers.forEach((header, index) => {
+    const normalized = header.trim().toLowerCase();
+    if (normalized) columns[normalized] = index;
+  });
+  return { headers, columns, rows: rows.slice(1) };
+}
+
+async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
+  const spreadsheet = await sheetsRequest(
+    `/${encodeURIComponent(backupId)}?fields=sheets.properties(title)`
+  );
+  const sheetNames = new Set<string>(
+    (spreadsheet.sheets || []).map((sheet: { properties: { title: string } }) => sheet.properties.title)
+  );
+  const requestedRanges = [
+    ...RESTORABLE_SHEETS.filter((tab) => sheetNames.has(tab)),
+    ...(sheetNames.has(SHEET_TABS.JOURNAL) ? [SHEET_TABS.JOURNAL] : []),
+    ...(sheetNames.has('_Meta') ? ['_Meta'] : []),
+  ];
+  const query = new URLSearchParams({
+    valueRenderOption: 'UNFORMATTED_VALUE',
+    dateTimeRenderOption: 'FORMATTED_STRING',
+    majorDimension: 'ROWS',
+  });
+  requestedRanges.forEach((range) => query.append('ranges', range));
+  const response = requestedRanges.length
+    ? await sheetsRequest(
+        `/${encodeURIComponent(backupId)}/values:batchGet?${query.toString()}`
+      )
+    : { valueRanges: [] };
+  const rangesByTitle = new Map<string, unknown[][]>();
+  requestedRanges.forEach((title, index) => {
+    rangesByTitle.set(title, response.valueRanges?.[index]?.values || []);
+  });
+  const valuesByTab: Partial<Record<DataSheetTab, unknown[][]>> = {};
+  RESTORABLE_SHEETS.forEach((tab) => {
+    if (rangesByTitle.has(tab)) valuesByTab[tab] = rangesByTitle.get(tab) || [];
+  });
+  const snapshot = parseSnapshotValues(valuesByTab, {
+    cacheColumnMaps: false,
+    allowMissingSheets: true,
+  });
+  const metaSheet = rawSnapshotSheet(rangesByTitle.get('_Meta'), ['key', 'value']);
+  const metaKeyColumn = metaSheet.columns.key;
+  const metaValueColumn = metaSheet.columns.value;
+  const metaValues = new Map<string, string>();
+  metaSheet.rows.forEach((row) => {
+    const key = String(metaKeyColumn === undefined ? '' : row[metaKeyColumn] ?? '')
+      .trim()
+      .toLowerCase();
+    if (key) {
+      metaValues.set(
+        key,
+        String(metaValueColumn === undefined ? '' : row[metaValueColumn] ?? '')
+      );
+    }
+  });
+  const parsedVersion = Number.parseInt(metaValues.get('schema_version') || '0', 10);
+  const journal = rawSnapshotSheet(rangesByTitle.get(SHEET_TABS.JOURNAL), [
+    'timestamp',
+    'action',
+    'entite',
+    'identifiant',
+    'description',
+    'avant',
+    'apres',
+  ]);
+  return {
+    snapshot,
+    valuesByTab,
+    meta: {
+      schemaVersion: Number.isFinite(parsedVersion) ? parsedVersion : 0,
+      lastPaiementReference: metaValues.get('last_paiement_reference') || '',
+    },
+    metaSheet,
+    journal,
+  };
+}
+
+function auditBackupSnapshot(backup: BackupSnapshot): AuditReport {
+  return auditDatabaseReport(
+    {
+      clients: backup.snapshot.clients,
+      typesPrestations: backup.snapshot.typesPrestations,
+      prestations: backup.snapshot.prestations,
+      paiements: backup.snapshot.paiements,
+      depenses: backup.snapshot.depenses,
+    },
+    {
+      raw: {
+        sheets: backup.snapshot.sheets,
+        meta: backup.meta,
+        metaSheet: backup.metaSheet,
+        journal: backup.journal,
+        latestSchemaVersion: LATEST_SCHEMA_VERSION,
+      },
+    }
+  );
+}
+
+export async function previewBackup(backupId: string): Promise<BackupPreview> {
+  const backup = await readBackupSnapshot(backupId);
+  return {
+    report: auditBackupSnapshot(backup),
+    schemaVersion: backup.meta.schemaVersion,
+    counts: {
+      clients: backup.snapshot.clients.length,
+      typesPrestations: backup.snapshot.typesPrestations.length,
+      prestations: backup.snapshot.prestations.length,
+      paiements: backup.snapshot.paiements.length,
+      depenses: backup.snapshot.depenses.length,
+    },
+  };
+}
+
 /**
  * Create a backup of the spreadsheet
  * Backup name format: compta_backup_YYMMDD_HHMMSS
@@ -1250,52 +1410,174 @@ export async function listBackups(parentFolderId: string): Promise<Backup[]> {
 }
 
 /**
- * Restore data from a backup
- * This copies all data from the backup spreadsheet to the current spreadsheet
+ * Restore data from a backup in one atomic spreadsheet batch.
  */
-export async function restoreFromBackup(backupId: string, currentSpreadsheetId: string): Promise<void> {
-  console.log(`Restoring from backup ${backupId} to ${currentSpreadsheetId}`);
-
-  // Get all sheets from the backup
-  const backupData = await sheetsRequest(`/${backupId}?includeGridData=false`);
-  const sheets = backupData.sheets || [];
-
-  // For each sheet, get the data and copy it to the current spreadsheet
-  for (const sheet of sheets) {
-    const sheetName = sheet.properties.title;
-    console.log(`Restoring sheet: ${sheetName}`);
-
-    // Get data from backup
-    const backupSheetData = await sheetsRequest(
-      `/${backupId}/values/${encodeURIComponent(sheetName)}`
+export async function restoreFromBackup(
+  backupId: string,
+  currentSpreadsheetId: string
+): Promise<Backup> {
+  return withWriteLock(async () => {
+    if (getConfigValue('spreadsheetId') !== currentSpreadsheetId) {
+      throw new Error('Le dépôt configuré a changé avant la restauration.');
+    }
+    const backup = await readBackupSnapshot(backupId);
+    const safetyBackup = await createBackup(
+      currentSpreadsheetId,
+      getConfigValue('folderComptabiliteId')
     );
+    const current = (await loadSnapshot({ forWrite: true })) as WriteSnapshot;
+    const requests: Record<string, unknown>[] = [];
 
-    if (!backupSheetData.values || backupSheetData.values.length === 0) {
-      console.log(`Sheet ${sheetName} is empty, skipping`);
-      continue;
+    for (const tab of RESTORABLE_SHEETS) {
+      const sheetId = current.sheetIds[tab];
+      const dimensions = current.dimensions[tab];
+      if (sheetId === undefined || !dimensions) {
+        throw new Error(`Feuille "${tab}" introuvable dans le dépôt actuel.`);
+      }
+      const values = backup.valuesByTab[tab] || [];
+      const requiredRows = Math.max(values.length, 1);
+      const requiredColumns = Math.max(1, ...values.map((row) => row.length));
+      if (requiredRows > dimensions.rowCount) {
+        requests.push({
+          appendDimension: {
+            sheetId,
+            dimension: 'ROWS',
+            length: requiredRows - dimensions.rowCount,
+          },
+        });
+      }
+      if (requiredColumns > dimensions.columnCount) {
+        requests.push({
+          appendDimension: {
+            sheetId,
+            dimension: 'COLUMNS',
+            length: requiredColumns - dimensions.columnCount,
+          },
+        });
+      }
+      const clearEndRowIndex = Math.max(dimensions.rowCount, requiredRows);
+      const clearEndColumnIndex = Math.max(dimensions.columnCount, requiredColumns);
+      const clearStartRowIndex = values.length ? 0 : 1;
+      if (clearEndRowIndex > clearStartRowIndex && clearEndColumnIndex > 0) {
+        requests.push({
+          updateCells: {
+            range: {
+              sheetId,
+              startRowIndex: clearStartRowIndex,
+              endRowIndex: clearEndRowIndex,
+              startColumnIndex: 0,
+              endColumnIndex: clearEndColumnIndex,
+            },
+            rows: [],
+            fields: 'userEnteredValue',
+          },
+        });
+      }
+      if (values.length) {
+        requests.push({
+          updateCells: {
+            range: {
+              sheetId,
+              startRowIndex: 0,
+              endRowIndex: values.length,
+              startColumnIndex: 0,
+              endColumnIndex: requiredColumns,
+            },
+            rows: values.map((row) => ({ values: row.map(toCellData) })),
+            fields: 'userEnteredValue',
+          },
+        });
+      }
     }
 
-    // Clear current sheet first
-    await sheetsRequest(
-      `/${currentSpreadsheetId}/values/${encodeURIComponent(sheetName)}:clear`,
-      'POST',
-      {}
-    );
-
-    // Write backup data to current sheet
-    await sheetsRequest(
-      `/${currentSpreadsheetId}/values/${encodeURIComponent(sheetName)}?valueInputOption=RAW`,
-      'PUT',
-      {
-        range: sheetName,
-        values: backupSheetData.values,
+    const metadata = {
+      schema_version: String(backup.meta.schemaVersion || 0),
+      revision: String(current.meta.revision + 1),
+      last_paiement_reference:
+        [
+          current.meta.lastPaiementReference,
+          backup.meta.lastPaiementReference,
+        ].filter(Boolean).sort().pop() || '',
+    };
+    const metaSheetId = current.sheetIds._Meta;
+    if (metaSheetId === undefined) {
+      throw new Error('Feuille _Meta introuvable dans le dépôt actuel.');
+    }
+    const missingMetaRows: { values: Record<string, unknown>[] }[] = [];
+    for (const [key, value] of Object.entries(metadata)) {
+      const rowIndex = current.meta.rowIndexByKey[key];
+      if (rowIndex === undefined) {
+        missingMetaRows.push({
+          values: [toCellData(key), toCellData(value)],
+        });
+      } else {
+        requests.push({
+          updateCells: {
+            range: {
+              sheetId: metaSheetId,
+              startRowIndex: rowIndex,
+              endRowIndex: rowIndex + 1,
+              startColumnIndex: 1,
+              endColumnIndex: 2,
+            },
+            rows: [{ values: [toCellData(value)] }],
+            fields: 'userEnteredValue',
+          },
+        });
       }
+    }
+    if (missingMetaRows.length) {
+      requests.push({
+        appendCells: {
+          sheetId: metaSheetId,
+          rows: missingMetaRows,
+          fields: 'userEnteredValue',
+        },
+      });
+    }
+
+    const journalSheetId = current.sheetIds[SHEET_TABS.JOURNAL];
+    if (journalSheetId === undefined) {
+      throw new Error('Feuille Journal introuvable dans le dépôt actuel.');
+    }
+    const journalWidth = Math.max(
+      current.journal.headers?.length || 0,
+      Math.max(...Object.values(current.journal.columns), -1) + 1
     );
+    const journalRow = new Array(journalWidth).fill('');
+    const journalEntry: Record<string, string> = {
+      timestamp: new Date().toISOString(),
+      action: 'MODIFICATION',
+      entite: 'Base de données',
+      identifiant: backupId,
+      description: `Restauration de la sauvegarde ${backupId}; sauvegarde de sécurité ${safetyBackup.name}`,
+      avant: JSON.stringify({ revision: current.meta.revision }),
+      apres: JSON.stringify({
+        revision: current.meta.revision + 1,
+        schemaVersion: backup.meta.schemaVersion,
+        safetyBackup: safetyBackup.id,
+      }),
+    };
+    Object.entries(journalEntry).forEach(([field, value]) => {
+      const column = current.journal.columns[field];
+      if (column !== undefined) journalRow[column] = value;
+    });
+    requests.push({
+      appendCells: {
+        sheetId: journalSheetId,
+        rows: [{ values: journalRow.map(toCellData) }],
+        fields: 'userEnteredValue',
+      },
+    });
 
-    console.log(`Sheet ${sheetName} restored successfully`);
-  }
-
-  console.log('Backup restoration complete');
+    await sheetsRequest(
+      `/${encodeURIComponent(currentSpreadsheetId)}:batchUpdate`,
+      'POST',
+      { requests }
+    );
+    clearColumnMapCache();
+    return safetyBackup;
+  });
 }
 
 /**

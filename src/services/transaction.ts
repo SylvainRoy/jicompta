@@ -5,10 +5,13 @@ import { LATEST_SCHEMA_VERSION } from './googleSetup';
 import {
   loadSnapshot,
   sheetsRequest,
+  toCellData,
   type ColumnMap,
   type DataSheetTab,
   type WriteSnapshot,
 } from './googleSheets';
+import { withWriteLock } from './writeLock';
+export { withWriteLock } from './writeLock';
 
 export type DataSheet =
   | 'Clients'
@@ -53,14 +56,6 @@ export class TransactionRejectedError extends Error {
     super(message);
     this.name = 'TransactionRejectedError';
   }
-}
-
-let lockTail: Promise<void> = Promise.resolve();
-
-export function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = lockTail.then(fn, fn);
-  lockTail = run.then(() => undefined, () => undefined);
-  return run;
 }
 
 const ENTITY_FIELDS: Record<DataSheet, string[]> = {
@@ -159,12 +154,6 @@ export function locateRowIndex(
   }
   if (current._rowNumber === undefined) throw new StaleDataError();
   return current._rowNumber;
-}
-
-function toCellData(value: unknown): Record<string, unknown> {
-  if (typeof value === 'number') return { userEnteredValue: { numberValue: value } };
-  if (typeof value === 'boolean') return { userEnteredValue: { boolValue: value } };
-  return { userEnteredValue: { stringValue: String(value ?? '') } };
 }
 
 function cellValue(value: unknown): unknown {
