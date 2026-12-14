@@ -678,6 +678,24 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
+  it('refuses to set a receipt for a payment that is not encaissé', async () => {
+    resetSheets({
+      paiements: [paymentRow('2604080001', 'Client A', 100, '', 'payment-a')],
+    });
+    const original = (await loadSnapshot({ forWrite: true })).paiements[0];
+
+    await expect(
+      setPaiementDocument(
+        original,
+        'recu',
+        'https://drive.google.com/file/new-recu',
+        false
+      )
+    ).rejects.toThrow('Un reçu ne peut être généré que pour un paiement encaissé.');
+
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
   it('rejects a payment when a selected prestation amount is not finite and names it', async () => {
     clearColumnMapCache();
     emulator = new SheetsEmulator();
