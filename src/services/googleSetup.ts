@@ -1421,6 +1421,9 @@ export async function restoreFromBackup(
       throw new Error('Le dépôt configuré a changé avant la restauration.');
     }
     const backup = await readBackupSnapshot(backupId);
+    if (backup.meta.schemaVersion > LATEST_SCHEMA_VERSION) {
+      throw new Error("Cette sauvegarde utilise un schéma plus récent. Mettez l'application à jour.");
+    }
     const safetyBackup = await createBackup(
       currentSpreadsheetId,
       getConfigValue('folderComptabiliteId')

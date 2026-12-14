@@ -27,6 +27,12 @@ export default function Settings() {
   const [isRestoring, setIsRestoring] = useState(false);
   const [showRestoreConfirm, setShowRestoreConfirm] = useState<Backup | null>(null);
   const [restorePreview, setRestorePreview] = useState<{ backupId: string; preview: BackupPreview } | null>(null);
+  const isRestoreSchemaTooNew = Boolean(
+    showRestoreConfirm &&
+    restorePreview &&
+    restorePreview.backupId === showRestoreConfirm.id &&
+    restorePreview.preview.schemaVersion > LATEST_SCHEMA_VERSION
+  );
   const [isLoadingRestorePreview, setIsLoadingRestorePreview] = useState(false);
   const [restorePreviewError, setRestorePreviewError] = useState<string | null>(null);
   const restorePreviewRequestRef = useRef(0);
@@ -830,6 +836,11 @@ export default function Settings() {
                   <p className="text-gray-600 mb-2">
                     Version du schéma : {restorePreview.preview.schemaVersion}
                   </p>
+                  {isRestoreSchemaTooNew && (
+                    <p className="text-red-700" role="alert">
+                      Cette sauvegarde utilise un schéma plus récent. Mettez l'application à jour.
+                    </p>
+                  )}
                   <ul className="grid grid-cols-2 gap-x-4 gap-y-1 text-gray-700">
                     <li>Clients : {restorePreview.preview.counts.clients}</li>
                     <li>Types : {restorePreview.preview.counts.typesPrestations}</li>
@@ -856,7 +867,8 @@ export default function Settings() {
                 disabled={
                   isRestoring ||
                   isLoadingRestorePreview ||
-                  restorePreview?.backupId !== showRestoreConfirm.id
+                  restorePreview?.backupId !== showRestoreConfirm.id ||
+                  isRestoreSchemaTooNew
                 }
                 fullWidth
               >

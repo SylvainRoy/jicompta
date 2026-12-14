@@ -3,6 +3,7 @@ import { render, screen, act, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import Settings from '@/pages/Settings'
+import { LATEST_SCHEMA_VERSION } from '@/services/googleSetup'
 import { runDatabaseAudit, logAudit } from '@/services/googleSheets'
 
 // ---------------------------------------------------------------------------
@@ -179,6 +180,39 @@ describe('Settings page', () => {
       mockConfig.spreadsheetId
     ))
     await waitFor(() => expect(reloadAfterRestore).toHaveBeenCalledOnce())
+  })
+
+  it('disables restore and shows the update message for a future-schema backup', async () => {
+    const user = userEvent.setup()
+    const backup = {
+      id: 'future-backup',
+      name: 'compta_backup_future',
+      createdTime: '2026-01-01T12:00:00Z',
+      date: '260101',
+      time: '120000',
+    }
+    mockBackupService.listBackups.mockResolvedValue([backup])
+    mockBackupService.previewBackup.mockResolvedValue({
+      report: cleanReport,
+      schemaVersion: LATEST_SCHEMA_VERSION + 1,
+      counts: {
+        clients: 0,
+        typesPrestations: 0,
+        prestations: 0,
+        paiements: 0,
+        depenses: 0,
+      },
+    })
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Restaurer' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Cette sauvegarde utilise un schéma plus récent. Mettez l'application à jour."
+    )
+    const restoreButtons = screen.getAllByRole('button', { name: 'Restaurer' })
+    expect(restoreButtons[restoreButtons.length - 1]).toBeDisabled()
+    expect(mockBackupService.restoreFromBackup).not.toHaveBeenCalled()
   })
 
   it('shows the safe-mode switch as off when safeMode is disabled', async () => {

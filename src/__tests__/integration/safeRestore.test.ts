@@ -6,6 +6,7 @@ import { mockConfig } from '../mocks/data';
 import { API_LIMITS, STORAGE_KEYS } from '@/constants';
 import {
   clearEnvironmentCache,
+  LATEST_SCHEMA_VERSION,
   previewBackup,
   restoreFromBackup,
   runMigrations,
@@ -181,6 +182,19 @@ describe('safe backup restore', () => {
       depenses: 1,
     });
     expect(preview.report.issues.some((issue) => issue.message.includes('2 entrées AJOUT'))).toBe(true);
+  });
+
+  it('rejects a future-schema backup before creating a safety copy or writing', async () => {
+    const source = backupSheets();
+    source._Meta[1][1] = String(LATEST_SCHEMA_VERSION + 1);
+    getBackupCopies = installEmulator(emulator, source);
+
+    await expect(
+      restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId)
+    ).rejects.toThrow("Cette sauvegarde utilise un schéma plus récent. Mettez l'application à jour.");
+
+    expect(getBackupCopies()).toBe(0);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
   it('restores exact value types atomically, keeps current metadata, and appends only a restore journal entry', async () => {
