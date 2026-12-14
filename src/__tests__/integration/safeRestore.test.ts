@@ -234,6 +234,24 @@ describe('safe backup restore', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
+  it('rejects a current-schema backup missing a required column in preview and restore', async () => {
+    const source = backupSheets();
+    const montantIndex = source.Prestation[0].indexOf('montant');
+    source.Prestation[0].splice(montantIndex, 1);
+    source.Prestation[1].splice(montantIndex, 1);
+    getBackupCopies = installEmulator(emulator, source);
+    const error =
+      'Sauvegarde corrompue : la colonne "montant" est absente de la feuille "Prestation" pour le schéma 6.';
+
+    await expect(previewBackup(BACKUP_ID)).rejects.toThrow(error);
+    await expect(
+      restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId)
+    ).rejects.toThrow(error);
+
+    expect(getBackupCopies()).toBe(0);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
   it('restores exact value types atomically, keeps current metadata, and appends only a restore journal entry', async () => {
     const safetyBackup = await restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId);
 

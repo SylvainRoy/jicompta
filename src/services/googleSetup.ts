@@ -4,7 +4,7 @@
  */
 
 import { loadAuthData } from './googleAuth';
-import { SHEET_TABS } from '@/constants';
+import { REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import { auditDatabaseReport, type AuditReport } from '@/utils/auditDatabase';
 import {
   clearColumnMapCache,
@@ -424,6 +424,7 @@ Mode d'encaissement: {{MODE_ENCAISSEMENT}}
 interface Migration {
   version: number;
   name: string;
+  addedColumns?: Partial<Record<DataSheetTab, readonly string[]>>;
   run: (spreadsheetId: string) => Promise<void>;
 }
 
@@ -437,6 +438,7 @@ const MIGRATIONS: Migration[] = [
   {
     version: 1,
     name: 'add_depense_sheet',
+    addedColumns: { [SHEET_TABS.DEPENSE]: REQUIRED_COLUMNS[SHEET_TABS.DEPENSE] },
     run: async (spreadsheetId: string) => {
       const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
       const sheets = spreadsheet.sheets || [];
@@ -475,6 +477,7 @@ const MIGRATIONS: Migration[] = [
   {
     version: 2,
     name: 'add_prestation_associatif_column',
+    addedColumns: { [SHEET_TABS.PRESTATION]: ['associatif'] },
     run: async (spreadsheetId: string) => {
       const range = 'Prestation!F1:F1';
       const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent(range)}`);
@@ -516,6 +519,10 @@ const MIGRATIONS: Migration[] = [
   {
     version: 3,
     name: 'add_notes_columns',
+    addedColumns: {
+      [SHEET_TABS.PRESTATION]: ['notes'],
+      [SHEET_TABS.PAIEMENT]: ['notes'],
+    },
     run: async (spreadsheetId: string) => {
       // Add 'notes' column to Prestation sheet (column G)
       const prestationHeaders = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('Prestation!1:1')}`);
@@ -644,6 +651,13 @@ const MIGRATIONS: Migration[] = [
   {
     version: 6,
     name: 'add_ids_and_counters',
+    addedColumns: {
+      [SHEET_TABS.CLIENTS]: ['id'],
+      [SHEET_TABS.TYPE_PRESTATION]: ['id'],
+      [SHEET_TABS.PRESTATION]: ['id'],
+      [SHEET_TABS.PAIEMENT]: ['id'],
+      [SHEET_TABS.DEPENSE]: ['id'],
+    },
     run: async (spreadsheetId: string) => {
       await ensureMetaSheet(spreadsheetId);
 
@@ -760,6 +774,22 @@ const MIGRATIONS: Migration[] = [
     },
   },
 ];
+
+const requiredColumnTabs = Object.keys(REQUIRED_COLUMNS) as DataSheetTab[];
+const REQUIRED_COLUMN_INTRODUCED_VERSION = Object.fromEntries(
+  requiredColumnTabs.map((tab) => [
+    tab,
+    Object.fromEntries([...REQUIRED_COLUMNS[tab], 'id'].map((column) => [column, 0])),
+  ])
+) as Record<DataSheetTab, Record<string, number>>;
+
+MIGRATIONS.forEach((migration) => {
+  requiredColumnTabs.forEach((tab) => {
+    migration.addedColumns?.[tab]?.forEach((column) => {
+      REQUIRED_COLUMN_INTRODUCED_VERSION[tab][column] = migration.version;
+    });
+  });
+});
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 
@@ -1313,6 +1343,17 @@ async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
     throw new Error(
       `Sauvegarde corrompue : la feuille "${missingTab}" est absente pour le schéma ${schemaVersion}.`
     );
+  }
+  for (const tab of RESTORABLE_SHEETS) {
+    const missingColumn = Object.entries(REQUIRED_COLUMN_INTRODUCED_VERSION[tab]).find(
+      ([column, introducedVersion]) =>
+        schemaVersion >= introducedVersion && snapshot.sheets[tab].columns[column] === undefined
+    )?.[0];
+    if (missingColumn) {
+      throw new Error(
+        `Sauvegarde corrompue : la colonne "${missingColumn}" est absente de la feuille "${tab}" pour le schéma ${schemaVersion}.`
+      );
+    }
   }
   const journal = rawSnapshotSheet(rangesByTitle.get(SHEET_TABS.JOURNAL), [
     'timestamp',
