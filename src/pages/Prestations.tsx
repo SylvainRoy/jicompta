@@ -318,7 +318,7 @@ export default function Prestations() {
       ) : (
         <>
           {/* Keep cards until the table fits alongside the sidebar */}
-          <div className="2xl:hidden space-y-4">
+          <div className="lg:hidden space-y-4">
             {filteredPrestations.map((prestation, filteredIdx) => {
               const actualIndex = prestations.indexOf(prestation);
               const statut = getStatutDisplay(prestation);
@@ -359,7 +359,7 @@ export default function Prestations() {
           </div>
 
           {/* Table View */}
-          <div className="hidden 2xl:block bg-white rounded-lg shadow overflow-hidden">
+          <div className="hidden lg:block bg-white rounded-lg shadow overflow-hidden">
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">

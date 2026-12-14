@@ -99,12 +99,12 @@ describe('Prestations page', () => {
     mockNavigate.mockReset()
   })
 
-  it('keeps the card layout until the extra-wide breakpoint', () => {
+  it('keeps the card layout until the large breakpoint', () => {
     renderPage()
 
     const tableView = screen.getByRole('table').parentElement?.parentElement
-    expect(tableView).toHaveClass('hidden', '2xl:block')
-    expect(tableView?.previousElementSibling).toHaveClass('2xl:hidden')
+    expect(tableView).toHaveClass('hidden', 'lg:block')
+    expect(tableView?.previousElementSibling).toHaveClass('lg:hidden')
   })
 
   it('scrolls to the highlighted card when the card layout is visible', async () => {
