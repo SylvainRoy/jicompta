@@ -45,7 +45,7 @@ When the app loads (`DataContext.refreshAll()` -> `runMigrations()`):
 2. `getSchemaVersion()` reads the current version from `_Meta`.
 3. Pending migrations are filtered: `MIGRATIONS.filter(m => m.version > currentVersion)`.
 4. If no pending migrations, return early (single API call overhead on normal loads).
-5. **Automatic backup**: Before any migration runs, a backup of the spreadsheet is created in the `Comptabilite/` folder. This allows the user to restore their data if a migration fails or produces unexpected results. The backup is best-effort — if it fails, migrations still proceed.
+5. **Required backup**: Before any migration runs, a backup of the spreadsheet is created in the `Comptabilite/` folder. This allows the user to restore their data if a migration fails or produces unexpected results. If the backup cannot be created or the folder is missing, migrations are refused before any pending migration runs and `schema_version` remains unchanged.
 6. For each pending migration in order:
    - Execute `migration.run(spreadsheetId)`
    - Update `schema_version` in `_Meta` to `migration.version`

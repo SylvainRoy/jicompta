@@ -40,6 +40,45 @@ function seedConfig() {
   localStorage.setItem('jicompta_config', JSON.stringify(mockConfig))
 }
 
+function mockPendingMigrationSheets() {
+  const writeRequests: string[] = []
+  let schemaVersion = '0'
+  const captureWrite = async ({ request }: { request: Request }) => {
+    const path = decodeURIComponent(new URL(request.url).pathname)
+    writeRequests.push(`${request.method} ${path}`)
+    const body = await request.json() as {
+      values?: unknown[][]
+      data?: { range: string; values?: unknown[][] }[]
+    }
+    const updates = body.data ?? [{ range: path, values: body.values }]
+    updates.forEach(({ range, values }) => {
+      if (range.includes('_Meta!B2') && values?.[0]?.[0] !== undefined) {
+        schemaVersion = String(values[0][0])
+      }
+    })
+    return HttpResponse.json({})
+  }
+
+  server.use(
+    http.get(`${SHEETS_BASE}/:id`, () =>
+      HttpResponse.json({ sheets: [{ properties: { title: '_Meta' } }] })
+    ),
+    http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
+      const path = decodeURIComponent(new URL(request.url).pathname)
+      if (path.includes('_Meta')) {
+        return HttpResponse.json({
+          values: [['schema_version', schemaVersion], ['environment', 'test']],
+        })
+      }
+      return HttpResponse.json({ values: [] })
+    }),
+    http.put(`${SHEETS_BASE}/:id/values/:range*`, captureWrite),
+    http.post(`${SHEETS_BASE}/:id/:action*`, captureWrite)
+  )
+
+  return { writeRequests, getSchemaVersion: () => schemaVersion }
+}
+
 describe('googleSetup service', () => {
   beforeEach(() => {
     seedAuth()
@@ -380,9 +419,55 @@ describe('googleSetup service', () => {
       spy.mockRestore()
     })
 
+    it('refuses pending migrations when the pre-migration backup copy fails', async () => {
+      seedConfig()
+      const { writeRequests, getSchemaVersion } = mockPendingMigrationSheets()
+      let backupCopyCalls = 0
+      server.use(
+        http.post(`${DRIVE_BASE}/files/:id/copy`, () => {
+          backupCopyCalls++
+          return HttpResponse.json({ error: 'copy failed' }, { status: 500 })
+        })
+      )
+
+      await expect(runMigrations('test-spreadsheet')).rejects.toThrow(
+        /Sauvegarde avant migration impossible/
+      )
+      expect(backupCopyCalls).toBe(1)
+      expect(writeRequests).toEqual([])
+      expect(getSchemaVersion()).toBe('0')
+    })
+
+    it.each([
+      { label: 'config is missing', config: null },
+      { label: 'folderComptabiliteId is missing', config: { ...mockConfig, folderComptabiliteId: '' } },
+    ])('refuses pending migrations when $label', async ({ config }) => {
+      if (config) {
+        localStorage.setItem('jicompta_config', JSON.stringify(config))
+      } else {
+        localStorage.removeItem('jicompta_config')
+      }
+      const { writeRequests, getSchemaVersion } = mockPendingMigrationSheets()
+      let backupCopyCalls = 0
+      server.use(
+        http.post(`${DRIVE_BASE}/files/:id/copy`, () => {
+          backupCopyCalls++
+          return HttpResponse.json({ id: 'backup-id', createdTime: new Date().toISOString() })
+        })
+      )
+
+      await expect(runMigrations('test-spreadsheet')).rejects.toThrow(
+        /Sauvegarde avant migration impossible/
+      )
+      expect(backupCopyCalls).toBe(0)
+      expect(writeRequests).toEqual([])
+      expect(getSchemaVersion()).toBe('0')
+    })
+
     it('creates _Meta sheet if missing and runs pending migrations', async () => {
       const apiCalls: string[] = []
       seedConfig()
+      let backupCopyCalls = 0
 
       server.use(
         // GET spreadsheet metadata — no _Meta sheet initially, then has it after creation
@@ -427,19 +512,20 @@ describe('googleSetup service', () => {
         }),
         // Backup: copy spreadsheet
         http.post(`${DRIVE_BASE}/files/:id/copy`, () => {
+          backupCopyCalls++
           return HttpResponse.json({ id: 'backup-id', createdTime: new Date().toISOString() })
         }),
       )
 
       const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
       await runMigrations('test-spreadsheet')
       expect(spy).toHaveBeenCalledWith(expect.stringContaining('migration'))
+      expect(backupCopyCalls).toBe(1)
       spy.mockRestore()
-      warnSpy.mockRestore()
     })
 
     it('backfills IDs idempotently and seeds the payment counter from the Journal', async () => {
+      seedConfig()
       const grids: Record<string, unknown[][]> = {
         Clients: [['nom', 'email', 'telephone', 'adresse', 'numero_siret'], ['Ada', '', '', '', '']],
         TypeDePrestation: [['nom', 'montant_suggere'], ['Conseil', 100]],
@@ -507,7 +593,10 @@ describe('googleSetup service', () => {
           const body = await request.json() as { data?: { range: string; values: unknown[][] }[] }
           for (const update of body.data || []) applyValues(update.range, update.values)
           return HttpResponse.json({})
-        })
+        }),
+        http.post(`${DRIVE_BASE}/files/:id/copy`, () =>
+          HttpResponse.json({ id: 'backup-id', createdTime: new Date().toISOString() })
+        )
       )
 
       const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
