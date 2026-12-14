@@ -441,23 +441,9 @@ export function DataProvider({ children }: DataProviderProps) {
   const deletePaiement = useCallback(async (original: Paiement) => {
     await executeMutation(
       () => mutationsService.deletePaiement(original, safeModeRef.current),
-      () => 'Paiement supprimé avec succès',
-      async (documents) => {
-        const urls = [...new Set([documents.facture, documents.recu].filter((url): url is string => !!url))];
-        const failures: string[] = [];
-        for (const url of urls) {
-          try {
-            await docsService.trashDriveFile(url);
-          } catch {
-            failures.push(url);
-          }
-        }
-        if (failures.length > 0) {
-          notifyWarning('Paiement supprimé, mais un ou plusieurs documents n’ont pas pu être mis à la corbeille.');
-        }
-      }
+      () => 'Paiement supprimé avec succès'
     );
-  }, [executeMutation, notifyWarning]);
+  }, [executeMutation]);
 
   const generatePaiementDocument = useCallback(async (
     paiement: Paiement,

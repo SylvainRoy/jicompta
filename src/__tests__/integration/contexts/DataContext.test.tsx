@@ -482,24 +482,21 @@ describe('DataContext', () => {
       expect(result.current.error).toBe('refresh unavailable')
     })
 
-    it('trashes returned payment documents best-effort after deletion', async () => {
+    it('does not trash payment documents when deleting a payment', async () => {
       const { result } = await renderDataHook()
       const payment = result.current.paiements[0]
       mockMutations.deletePaiement.mockImplementationOnce(async () => mutationOutcome({
         facture: 'https://drive.google.com/file/facture',
         recu: 'https://drive.google.com/file/recu',
       }))
-      mockDocs.trashDriveFile.mockRejectedValueOnce(new Error('Drive unavailable'))
 
       await act(async () => {
         await result.current.deletePaiement(payment)
       })
 
       expect(mockMutations.deletePaiement).toHaveBeenCalledWith(payment, true)
-      expect(mockDocs.trashDriveFile).toHaveBeenCalledTimes(2)
-      expect(hoisted.notificationValue.warning).toHaveBeenCalledWith(
-        expect.stringContaining('mis à la corbeille')
-      )
+      expect(mockDocs.trashDriveFile).not.toHaveBeenCalled()
+      expect(hoisted.notificationValue.warning).not.toHaveBeenCalled()
     })
 
     it('trashes a newly generated PDF if its link cannot be committed', async () => {
