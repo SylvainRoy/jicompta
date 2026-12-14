@@ -1007,6 +1007,39 @@ describe('atomic transactions', () => {
     expect(emulator.raw('_Meta')[2][1]).toBe(1);
   });
 
+  it('rethrows an ambiguous failure when another writer only advances the revision', async () => {
+    emulator.failNextBatchUpdate(503);
+    let failedBatchSeen = false;
+    let revisionBumped = false;
+    emulator.beforeRequest((request) => {
+      if (request.url.includes(':batchUpdate')) {
+        failedBatchSeen = true;
+        return;
+      }
+      const pathname = decodeURIComponent(new URL(request.url).pathname);
+      if (
+        failedBatchSeen &&
+        !revisionBumped &&
+        pathname.endsWith('/values/_Meta!A1:B')
+      ) {
+        revisionBumped = true;
+        const meta = emulator.raw('_Meta');
+        meta[2][1] = 1;
+        emulator.setSheet('_Meta', ['key', 'value'], meta.slice(1));
+      }
+    });
+
+    await expect(addClient({ nom: 'Unconfirmed', email: '' }, false)).rejects.toThrow(
+      'Injected 503 failure'
+    );
+
+    const meta = emulator.raw('_Meta');
+    expect(revisionBumped).toBe(true);
+    expect(meta.find((row) => row[0] === 'revision')?.[1]).toBe(1);
+    expect(meta.find((row) => row[0] === 'last_tx_id')).toBeUndefined();
+    expect(emulator.raw('Clients').some((row) => row[0] === 'Unconfirmed')).toBe(false);
+  });
+
   it('preserves concurrent payment notes when setting a document link', async () => {
     emulator = new SheetsEmulator();
     seedSheets(emulator, {

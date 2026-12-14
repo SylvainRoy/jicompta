@@ -329,7 +329,8 @@ function buildRequests(
   snapshot: WriteSnapshot,
   operations: Op[],
   meta: Record<string, string>,
-  nextRevision: number
+  nextRevision: number,
+  txId: string
 ): Record<string, unknown>[] {
   const requests: Record<string, unknown>[] = [];
   const journalRows: Record<string, unknown>[][] = [];
@@ -409,7 +410,7 @@ function buildRequests(
   requests.push(updateCellsRequest(snapshot.sheetIds._Meta, revisionRow, 1, [nextRevision]));
 
   const missingMetaRows: unknown[][] = [];
-  for (const [key, value] of Object.entries(meta)) {
+  for (const [key, value] of Object.entries({ ...meta, last_tx_id: txId })) {
     const rowIndex = snapshot.meta.rowIndexByKey[key.toLowerCase()];
     if (rowIndex === undefined) {
       missingMetaRows.push([key, value]);
@@ -430,14 +431,18 @@ function buildRequests(
   return requests;
 }
 
-async function readCurrentRevision(): Promise<number> {
+async function readCurrentMetaValue(key: string): Promise<string | undefined> {
   const response = await sheetsRequest<{ values?: unknown[][] }>(
     `/values/${encodeURIComponent('_Meta!A1:B')}?valueRenderOption=UNFORMATTED_VALUE`
   );
   const row = (response.values || []).find(
-    (entry) => String(entry[0] ?? '').trim().toLowerCase() === 'revision'
+    (entry) => String(entry[0] ?? '').trim().toLowerCase() === key.toLowerCase()
   );
-  const value = Number.parseInt(String(row?.[1] ?? '0'), 10);
+  return row ? String(row[1] ?? '') : undefined;
+}
+
+async function readCurrentRevision(): Promise<number> {
+  const value = Number.parseInt((await readCurrentMetaValue('revision')) || '0', 10);
   return Number.isFinite(value) ? value : 0;
 }
 
@@ -503,13 +508,14 @@ export async function runTransaction<T>(
       }
 
       const nextRevision = snapshot.meta.revision + 1;
-      const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision);
+      const txId = crypto.randomUUID();
+      const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision, txId);
       try {
         await sheetsRequest(':batchUpdate', 'POST', { requests });
       } catch (error) {
         if (!isAmbiguousWriteFailure(error)) throw error;
-        const observedRevision = await readCurrentRevision().catch(() => undefined);
-        if (observedRevision !== nextRevision) throw error;
+        const observedTxId = await readCurrentMetaValue('last_tx_id').catch(() => undefined);
+        if (observedTxId !== txId) throw error;
       }
 
       return {
