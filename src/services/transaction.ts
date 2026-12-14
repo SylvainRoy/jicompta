@@ -445,9 +445,12 @@ async function readCurrentMetaValue(key: string): Promise<string | undefined> {
   const response = await sheetsRequest<{ values?: unknown[][] }>(
     `/values/${encodeURIComponent('_Meta!A1:B')}?valueRenderOption=UNFORMATTED_VALUE`
   );
-  const row = (response.values || []).find(
-    (entry) => String(entry[0] ?? '').trim().toLowerCase() === key.toLowerCase()
-  );
+  let row: unknown[] | undefined;
+  (response.values || []).forEach((entry) => {
+    if (String(entry[0] ?? '').trim().toLowerCase() === key.toLowerCase()) {
+      row = entry;
+    }
+  });
   return row ? String(row[1] ?? '') : undefined;
 }
 
