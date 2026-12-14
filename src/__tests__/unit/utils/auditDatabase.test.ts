@@ -276,11 +276,21 @@ describe('auditDatabase', () => {
       expect(messages(data).join('\n')).toContain('date invalide "10/01/2026"');
     });
 
-    it('warns about a prestation date in the future', () => {
+    it('accepts a prestation date in the future without issue', () => {
       const data = baseData();
       data.prestations[0].date = '2099-01-10';
-      const issues = auditDatabase(data);
-      const future = issues.find((i) => i.message.includes('date dans le futur'));
+      expect(auditDatabase(data)).toEqual([]);
+    });
+
+    it('still warns about an expense date in the future', () => {
+      const data = baseData();
+      data.depenses.push({
+        date: '2099-01-10',
+        compte: 'Mon compte',
+        montant: 10,
+        description: 'Achat',
+      });
+      const future = auditDatabase(data).find((i) => i.message.includes('date dans le futur'));
       expect(future).toBeDefined();
       expect(future!.severity).toBe('avertissement');
     });

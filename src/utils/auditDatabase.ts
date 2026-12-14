@@ -352,7 +352,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     'fmt_prestation',
     CATEGORIES.FORMATS,
     'Validité des prestations (dates ISO, champs obligatoires, montants)',
-    'Dans les données lues par l\'application, `Prestation.date` doit satisfaire `^\\d{4}-\\d{2}-\\d{2}$` et être une date valide, sans trim préalable ; `nom_client` et `type_prestation` doivent être non vides après trim, et `montant` doit être fini et supérieur à zéro centime (erreurs sinon). Une date valide postérieure à aujourd’hui produit un avertissement.'
+    'Dans les données lues par l\'application, `Prestation.date` doit satisfaire `^\\d{4}-\\d{2}-\\d{2}$` et être une date valide, sans trim préalable ; `nom_client` et `type_prestation` doivent être non vides après trim, et `montant` doit être fini et supérieur à zéro centime (erreurs sinon). Une date future est acceptée sans avertissement.'
   );
   const chkFmtPaiement = createCheck(
     'fmt_paiement',
@@ -394,8 +394,6 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     const label = p.date && p.nom_client ? prestationLabel(p) : `Prestation n°${i + 1}`;
     if (!p.date || !isStrictISODate(p.date)) {
       addIssue(chkFmtPrestation, erreur(CATEGORIES.FORMATS, `${label}: date invalide "${p.date}"`));
-    } else if (p.date > today) {
-      addIssue(chkFmtPrestation, avertissement(CATEGORIES.FORMATS, `${label}: date dans le futur`));
     }
     if (!p.nom_client || !p.nom_client.trim()) {
       addIssue(chkFmtPrestation, erreur(CATEGORIES.FORMATS, `${label}: client manquant`));
