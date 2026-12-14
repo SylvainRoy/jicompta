@@ -945,6 +945,7 @@ export async function verifyEnvironmentAccess(
  * Reads the current version from _Meta, runs only newer migrations in order,
  * and updates the version after each successful migration.
  * Automatically creates a backup before running any migration.
+ * Refuses to run migrations if the backup cannot be created.
  */
 export async function runMigrations(spreadsheetId: string): Promise<void> {
   await ensureMetaSheet(spreadsheetId);
@@ -962,13 +963,15 @@ export async function runMigrations(spreadsheetId: string): Promise<void> {
 
   // Create a backup before running migrations
   const config = loadConfig();
-  if (config?.folderComptabiliteId) {
-    try {
-      const backup = await createBackup(spreadsheetId, config.folderComptabiliteId);
-      console.log(`Pre-migration backup created: ${backup.name}`);
-    } catch (error) {
-      console.warn('Failed to create pre-migration backup, proceeding anyway:', error);
-    }
+  if (!config?.folderComptabiliteId) {
+    throw new Error("Sauvegarde avant migration impossible : dossier Comptabilite introuvable. Aucune migration n'a été appliquée.");
+  }
+  try {
+    const backup = await createBackup(spreadsheetId, config.folderComptabiliteId);
+    console.log(`Pre-migration backup created: ${backup.name}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Sauvegarde avant migration impossible (${message}). Aucune migration n'a été appliquée.`);
   }
 
   for (const migration of pending) {
