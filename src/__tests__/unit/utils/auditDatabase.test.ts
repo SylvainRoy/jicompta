@@ -402,7 +402,7 @@ describe('auditDatabase', () => {
       const checks = report.categories.flatMap((category) => category.checks);
       const ids = checks.map((check) => check.id);
 
-      expect(checks).toHaveLength(36);
+      expect(checks).toHaveLength(35);
       expect(new Set(ids).size).toBe(ids.length);
       checks.forEach((check) => expect(check.description.trim()).not.toBe(''));
     });
@@ -803,13 +803,16 @@ describe('auditDatabase', () => {
       expect(issue?.severity).toBe('erreur');
     });
 
-    it('warns when a prestation date follows its payment date', () => {
+    it('does not report an encaissement warning for a later prestation date', () => {
       const data = baseData();
+      const raw = rawAuditSnapshot();
       data.prestations[0].date = '2026-01-16';
-      const issue = auditDatabaseReport(data, { raw: rawAuditSnapshot() }).issues.find(
-        (item) => item.message.includes('date postérieure à l’encaissement')
-      );
-      expect(issue?.severity).toBe('avertissement');
+      raw.sheets.Prestation.rows[0][0] = '2026-01-16';
+      const report = auditDatabaseReport(data, { raw });
+      const checks = report.categories.flatMap((category) => category.checks);
+
+      expect(report.issues.some((issue) => issue.message.includes('encaissement'))).toBe(false);
+      expect(checks.some((check) => check.id === 'raw_prestation_payment_date')).toBe(false);
     });
 
     it('rejects payment references that fail the payment ID validator', () => {

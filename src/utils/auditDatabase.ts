@@ -543,12 +543,6 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       'Les identifiants stables sont uniques',
       'Contrôle sur les valeurs brutes des cellules de la feuille. Les `id` non vides des lignes brutes de `Clients`, `TypeDePrestation`, `Prestation`, `Paiement` et `Depense` sont trimés puis comparés exactement, sans distinction par feuille ni normalisation de casse. Un même identifiant trouvé sur plusieurs lignes est une erreur.'
     );
-    const chkRawDateOrder = createCheck(
-      'raw_prestation_payment_date',
-      CATEGORIES.COHERENCE,
-      'Les prestations précèdent leur date d’encaissement',
-      'Contrôle sur les données lues par l\'application. Une prestation est rattachée au paiement dont la `reference` est exactement égale à `Prestation.paiement_id`. Si les deux dates sont valides au format `YYYY-MM-DD` et que `Prestation.date` est postérieure à `Paiement.date_encaissement`, un avertissement est émis ; les dates absentes ou invalides sont ignorées ici.'
-    );
     const chkRawPaymentReference = createCheck(
       'raw_payment_reference',
       CATEGORIES.FORMATS,
@@ -703,24 +697,6 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
         );
       }
     });
-    const paymentByReference = new Map(data.paiements.map((payment) => [payment.reference, payment]));
-    data.prestations.forEach((prestation) => {
-      const payment = paymentByReference.get(prestation.paiement_id || '');
-      if (
-        payment?.date_encaissement &&
-        isStrictISODate(prestation.date) &&
-        isStrictISODate(payment.date_encaissement) &&
-        prestation.date > payment.date_encaissement
-      ) {
-        addIssue(
-          chkRawDateOrder,
-          avertissement(
-            CATEGORIES.COHERENCE,
-            `${prestationLabel(prestation)}: date postérieure à l’encaissement du paiement ${payment.reference}`
-          )
-        );
-      }
-    });
     if (raw.meta.schemaVersion !== raw.latestSchemaVersion) {
       addIssue(
         chkRawSchemaVersion,
@@ -774,7 +750,6 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       chkRawShifted,
       chkRawMissingId,
       chkRawDuplicateId,
-      chkRawDateOrder,
       chkRawPaymentReference,
       chkRawDuplicateHeaders,
       chkRawUnknownHeaders,
