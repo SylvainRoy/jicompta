@@ -55,6 +55,13 @@ export class TransactionRejectedError extends Error {
   }
 }
 
+export class CommittedRefreshError<T = unknown> extends Error {
+  constructor(readonly result: T) {
+    super('La modification a été enregistrée, mais les données n’ont pas pu être actualisées.');
+    this.name = 'CommittedRefreshError';
+  }
+}
+
 let lockTail: Promise<void> = Promise.resolve();
 
 export function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -518,10 +525,12 @@ export async function runTransaction<T>(
         if (observedTxId !== txId) throw error;
       }
 
-      return {
-        snapshot: await loadSnapshot({ forWrite: true }),
-        result: plan.result,
-      };
+      try {
+        const refreshedSnapshot = await loadSnapshot({ forWrite: true });
+        return { snapshot: refreshedSnapshot, result: plan.result };
+      } catch {
+        throw new CommittedRefreshError(plan.result);
+      }
     }
 
     throw new TransactionRejectedError("Conflit d'écriture avec un autre appareil. Réessayez.");

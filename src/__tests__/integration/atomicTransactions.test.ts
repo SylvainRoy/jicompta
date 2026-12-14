@@ -21,6 +21,7 @@ import {
   updateTypePrestation,
 } from '@/services/mutations';
 import {
+  CommittedRefreshError,
   runTransaction,
   StaleDataError,
   TransactionRejectedError,
@@ -1038,6 +1039,41 @@ describe('atomic transactions', () => {
     expect(meta.find((row) => row[0] === 'revision')?.[1]).toBe(1);
     expect(meta.find((row) => row[0] === 'last_tx_id')).toBeUndefined();
     expect(emulator.raw('Clients').some((row) => row[0] === 'Unconfirmed')).toBe(false);
+  });
+
+  it('reports a committed result when the post-commit snapshot cannot be loaded', async () => {
+    let batchStarted = false;
+    let postCommitReadFailed = false;
+    emulator.beforeRequest((request) => {
+      if (request.url.includes(':batchUpdate')) {
+        batchStarted = true;
+        return;
+      }
+      if (batchStarted && !postCommitReadFailed && request.url.includes('values:batchGet')) {
+        postCommitReadFailed = true;
+        emulator.failNext('values:batchGet', 400);
+      }
+    });
+
+    let caught: unknown;
+    try {
+      await runTransaction(() => ({
+        ops: [{
+          kind: 'insert',
+          sheet: 'Clients',
+          values: { nom: 'Committed', email: '', telephone: '', adresse: '', numero_siret: '' },
+        }],
+        result: 'committed-result',
+      }), { safeMode: false });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CommittedRefreshError);
+    expect((caught as CommittedRefreshError<string>).result).toBe('committed-result');
+    expect(postCommitReadFailed).toBe(true);
+    expect(emulator.raw('Clients').some((row) => row[0] === 'Committed')).toBe(true);
+    expect(emulator.raw('_Meta')[2][1]).toBe(1);
   });
 
   it('preserves concurrent payment notes when setting a document link', async () => {
