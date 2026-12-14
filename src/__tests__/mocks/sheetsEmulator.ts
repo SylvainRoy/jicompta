@@ -22,6 +22,7 @@ const BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
 type Cell = string | number | boolean
 type Grid = Cell[][]
 type FailureStatus = number | 'network'
+type RequestHook = (request: Request) => void | Promise<void>
 
 interface ParsedRange {
   title: string
@@ -72,8 +73,14 @@ export class SheetsEmulator {
   private sheetIds: Record<string, number> = {}
   private nextSheetId = 1
   private appendColShift = 0
-  private failures: { match: string; status: FailureStatus; remaining: number }[] = []
+  private failures: {
+    match: string
+    status: FailureStatus
+    remaining: number
+    phase: 'before' | 'after'
+  }[] = []
   private delays: { match: string; ms: number }[] = []
+  private requestHook?: RequestHook
   appendCalls: { title: string; rowIndex: number; values: Cell[] }[] = []
   batchUpdateCalls: { requests?: unknown[] }[] = []
 
@@ -86,8 +93,29 @@ export class SheetsEmulator {
     this.appendColShift = n
   }
 
-  failNext(match: string, status: FailureStatus, times = 1): void {
-    this.failures.push({ match, status, remaining: times })
+  failNext(
+    match: string,
+    status: FailureStatus,
+    times = 1,
+    options: { applyThenFail?: boolean } = {}
+  ): void {
+    this.failures.push({
+      match,
+      status,
+      remaining: times,
+      phase: options.applyThenFail ? 'after' : 'before',
+    })
+  }
+
+  failNextBatchUpdate(
+    status: FailureStatus,
+    options: { applyThenFail?: boolean; times?: number } = {}
+  ): void {
+    this.failNext(':batchUpdate', status, options.times ?? 1, options)
+  }
+
+  beforeRequest(hook: RequestHook): void {
+    this.requestHook = hook
   }
 
   delayNext(match: string, ms: number): void {
@@ -132,9 +160,20 @@ export class SheetsEmulator {
     )
   }
 
-  private async intercept(request: Request): Promise<Response | null> {
+  private async intercept(request: Request, phase: 'before' | 'after' = 'before'): Promise<Response | null> {
     const url = request.url
-    const failureIndex = this.failures.findIndex((failure) => url.includes(failure.match))
+    if (phase === 'before') {
+      await this.requestHook?.(request)
+      const delayIndex = this.delays.findIndex((delay) => url.includes(delay.match))
+      if (delayIndex >= 0) {
+        const [{ ms }] = this.delays.splice(delayIndex, 1)
+        await new Promise((resolve) => setTimeout(resolve, ms))
+      }
+    }
+
+    const failureIndex = this.failures.findIndex(
+      (failure) => url.includes(failure.match) && failure.phase === phase
+    )
     if (failureIndex >= 0) {
       const failure = this.failures[failureIndex]
       failure.remaining--
@@ -146,11 +185,6 @@ export class SheetsEmulator {
       )
     }
 
-    const delayIndex = this.delays.findIndex((delay) => url.includes(delay.match))
-    if (delayIndex >= 0) {
-      const [{ ms }] = this.delays.splice(delayIndex, 1)
-      await new Promise((resolve) => setTimeout(resolve, ms))
-    }
     return null
   }
 
@@ -284,7 +318,37 @@ export class SheetsEmulator {
                 })
               }
             }
+            const ac = reqItem?.appendCells
+            if (ac) {
+              const sheetTitle = Object.keys(this.sheetIds).find(
+                (t) => this.sheetIds[t] === ac.sheetId
+              )
+              const grid = sheetTitle ? this.grids[sheetTitle] : undefined
+              if (grid) {
+                let target = grid.length - 1
+                while (target >= 0 && isRowEmpty(grid[target])) target--
+                target++
+                ;(ac.rows || []).forEach((r: any, rowOffset: number) => {
+                  const rowIndex = target + rowOffset
+                  while (grid.length <= rowIndex) grid.push([])
+                  const values = (r.values || []).map((cell: any) => {
+                    const v = cell?.userEnteredValue
+                    return v?.stringValue !== undefined
+                      ? v.stringValue
+                      : v?.numberValue !== undefined
+                        ? v.numberValue
+                        : v?.boolValue !== undefined
+                          ? v.boolValue
+                          : ''
+                  })
+                  grid[rowIndex] = values
+                  this.appendCalls.push({ title: sheetTitle!, rowIndex, values })
+                })
+              }
+            }
           }
+          const appliedFailure = await this.intercept(request, 'after')
+          if (appliedFailure) return appliedFailure
           return HttpResponse.json({ replies: [] })
         }
 
@@ -298,7 +362,14 @@ export class SheetsEmulator {
         return HttpResponse.json({
           spreadsheetId: 'mock-spreadsheet-id',
           sheets: Object.keys(this.grids).map((title) => ({
-            properties: { title, sheetId: this.sheetIds[title] ?? 0 },
+            properties: {
+              title,
+              sheetId: this.sheetIds[title] ?? 0,
+              gridProperties: {
+                rowCount: Math.max(this.grids[title].length, 1000),
+                columnCount: Math.max(...this.grids[title].map((row) => row.length), 26),
+              },
+            },
           })),
         })
       }),
