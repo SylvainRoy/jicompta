@@ -302,8 +302,8 @@ export default function Paiements() {
         </div>
       ) : (
         <>
-          {/* Mobile View - Cards (< md breakpoint) */}
-          <div className="md:hidden space-y-4">
+          {/* Card View */}
+          <div className="lg:hidden space-y-4">
             {filteredPaiements.map((paiement) => {
               const actualIndex = paiements.indexOf(paiement);
               const prestationsCount = getPrestationsCount(paiement.reference);
@@ -332,8 +332,8 @@ export default function Paiements() {
             </div>
           </div>
 
-          {/* Desktop View - Table (≥ md breakpoint) */}
-          <div className="hidden md:block bg-white rounded-lg shadow overflow-hidden">
+          {/* Table View */}
+          <div className="hidden lg:block bg-white rounded-lg shadow overflow-hidden">
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">
@@ -345,10 +345,10 @@ export default function Paiements() {
                     </th>
                     <SortableHeader label="Total" column="total" currentColumn={sortConfig.column} currentDirection={sortConfig.direction} onSort={toggleSort} />
                     <SortableHeader label="Date encaissement" column="date_encaissement" currentColumn={sortConfig.column} currentDirection={sortConfig.direction} onSort={toggleSort} />
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider 2xl:px-6">
                       Statut
                     </th>
-                    <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">
+                    <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider 2xl:px-6">
                       Actions
                     </th>
                   </tr>
@@ -369,7 +369,7 @@ export default function Paiements() {
                             #{paiement.reference}
                           </button>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
+                        <td className="px-6 py-4 [overflow-wrap:anywhere]">
                           <div className="text-sm font-medium text-gray-900">{paiement.client}</div>
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap">
@@ -392,14 +392,14 @@ export default function Paiements() {
                               : '-'}
                           </div>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
+                        <td className="px-4 py-4 whitespace-nowrap 2xl:px-6">
                           <span
                             className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${statut.color}`}
                           >
                             {statut.label}
                           </span>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                        <td className="px-4 py-4 whitespace-nowrap text-right text-sm font-medium 2xl:px-6">
                           <div className="flex justify-end items-center gap-2">
                             {paiement.notes && (
                               <Tooltip content={paiement.notes}>
