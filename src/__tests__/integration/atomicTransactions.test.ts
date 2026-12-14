@@ -1089,6 +1089,24 @@ describe('atomic transactions', () => {
     expect(emulator.raw('_Meta')[2][1]).toBe(1);
   });
 
+  it('recognizes an applied write when last_tx_id occurs more than once', async () => {
+    const metaRows = emulator.raw('_Meta').slice(1);
+    emulator.setSheet('_Meta', ['key', 'value'], [
+      ...metaRows,
+      ['last_tx_id', 'older-transaction'],
+      ['last_tx_id', 'latest-transaction'],
+    ]);
+    emulator.failNextBatchUpdate('network', { applyThenFail: true });
+
+    const result = await addClient({ nom: 'Applied with duplicate tx ids', email: '' }, false);
+    const transactionRows = emulator.raw('_Meta').filter((row) => row[0] === 'last_tx_id');
+
+    expect(result.snapshot.clients.some((client) => client.nom === 'Applied with duplicate tx ids')).toBe(true);
+    expect(transactionRows).toHaveLength(2);
+    expect(transactionRows[0][1]).toBe('older-transaction');
+    expect(transactionRows[1][1]).not.toBe('latest-transaction');
+  });
+
   it('rethrows an ambiguous failure when another writer only advances the revision', async () => {
     emulator.failNextBatchUpdate(503);
     let failedBatchSeen = false;
