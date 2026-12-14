@@ -998,6 +998,29 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
+  it('rejects a transaction if its configured spreadsheet changes before the batch', async () => {
+    let metaReads = 0;
+    emulator.beforeRequest((request) => {
+      const pathname = decodeURIComponent(new URL(request.url).pathname);
+      if (pathname.endsWith('/values/_Meta!A1:B')) {
+        metaReads++;
+        if (metaReads === 2) {
+          const config = JSON.parse(localStorage.getItem('jicompta_config') || '{}');
+          localStorage.setItem(
+            'jicompta_config',
+            JSON.stringify({ ...config, spreadsheetId: 'switched-spreadsheet' })
+          );
+        }
+      }
+    });
+
+    await expect(addClient({ nom: 'Wrong repository', email: '' }, false)).rejects.toThrow(
+      'Le dépôt a changé pendant la modification. Réessayez.'
+    );
+
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
   it('recovers from an apply-then-network-error without duplicating rows', async () => {
     emulator.failNextBatchUpdate('network', { applyThenFail: true });
 
