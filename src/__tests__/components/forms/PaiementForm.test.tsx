@@ -152,8 +152,30 @@ describe('PaiementForm', () => {
         total: 300,
         reference: '',
       }),
-      [9] // _rowNumber of the prestation (not its array index)
+      [unpaidPrestations[2]]
     )
+  })
+
+  it('shows unreadable amounts and disables submission for a non-finite total', async () => {
+    const user = userEvent.setup()
+    const prestations = [
+      { ...unpaidPrestations[0], montant: Number.NaN },
+    ]
+    render(
+      <PaiementForm
+        prestations={prestations}
+        onSubmit={onSubmit}
+        onCancel={onCancel}
+      />
+    )
+    await user.selectOptions(screen.getByLabelText(/Client/), 'Dupont SARL')
+    await user.click(screen.getByRole('checkbox'))
+
+    expect(screen.getByText('Total du paiement:').parentElement).toHaveTextContent(
+      'Montant illisible'
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Montant illisible')
+    expect(screen.getByRole('button', { name: /Créer le paiement/ })).toBeDisabled()
   })
 
   it('renders read-only info in edit mode', () => {
@@ -330,7 +352,7 @@ describe('PaiementForm', () => {
     await user.click(screen.getByRole('button', { name: /Créer le paiement/ }))
     expect(submitFn).toHaveBeenCalledWith(
       expect.objectContaining({ client: 'Dupont SARL', total: 500 }),
-      [4]
+      [unpaidPrestations[0]]
     )
   })
 

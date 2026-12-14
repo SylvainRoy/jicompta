@@ -24,7 +24,11 @@ export default function Clients() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState<Client | null>(null);
-  const [pendingRename, setPendingRename] = useState<{ client: Client; index: number; oldName: string } | null>(null);
+  const [pendingRename, setPendingRename] = useState<{
+    original: Client;
+    client: Client;
+    oldName: string;
+  } | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [deletingClient, setDeletingClient] = useState<Client | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -49,19 +53,11 @@ export default function Clients() {
 
   const handleEdit = async (client: Client) => {
     if (editingClient) {
-      const actualIndex = clients.findIndex(
-        (c) => c._rowNumber === editingClient._rowNumber
-      );
-      if (actualIndex === -1) {
-        notifyError('Client introuvable. Veuillez rafraîchir les données.');
-        setEditingClient(null);
+      if (editingClient.nom !== client.nom) {
+        setPendingRename({ original: editingClient, client, oldName: editingClient.nom });
         return;
       }
-      if (clients[actualIndex].nom !== client.nom) {
-        setPendingRename({ client, index: actualIndex, oldName: clients[actualIndex].nom });
-        return;
-      }
-      await updateClient(actualIndex, client);
+      await updateClient(editingClient, client);
       setEditingClient(null);
     }
   };
@@ -70,7 +66,7 @@ export default function Clients() {
     if (pendingRename && !isRenaming) {
       setIsRenaming(true);
       try {
-        await updateClient(pendingRename.index, pendingRename.client);
+        await updateClient(pendingRename.original, pendingRename.client);
         setEditingClient(null);
       } catch {
         // Error is handled in DataContext; the edit form stays open
@@ -93,15 +89,7 @@ export default function Clients() {
     if (deletingClient !== null && !isDeleting) {
       setIsDeleting(true);
       try {
-        const actualIndex = clients.findIndex(
-          (c) => c._rowNumber === deletingClient._rowNumber
-        );
-        if (actualIndex === -1) {
-          notifyError('Client introuvable. Veuillez rafraîchir les données.');
-          setDeletingClient(null);
-          return;
-        }
-        await deleteClient(actualIndex);
+        await deleteClient(deletingClient);
         setDeletingClient(null);
       } catch (error) {
         // Error is handled in DataContext

@@ -5,6 +5,9 @@ import { DataProvider, useData } from '@/contexts/DataContext'
 import * as sheetsService from '@/services/googleSheets'
 import * as docsService from '@/services/googleDocs'
 import * as setupService from '@/services/googleSetup'
+import * as mutationsService from '@/services/mutations'
+import { CommittedRefreshError, StaleDataError } from '@/services/transaction'
+import type { WriteSnapshot } from '@/services/googleSheets'
 import {
   mockClients,
   mockTypesPrestations,
@@ -107,10 +110,12 @@ vi.mock('@/contexts/NotificationContext', () => ({
 vi.mock('@/services/googleSheets')
 vi.mock('@/services/googleDocs')
 vi.mock('@/services/googleSetup')
+vi.mock('@/services/mutations')
 
 const mockSheets = vi.mocked(sheetsService)
 const mockDocs = vi.mocked(docsService)
 const mockSetup = vi.mocked(setupService)
+const mockMutations = vi.mocked(mutationsService)
 
 const { mockNotifyError, mockNotifySuccess } = hoisted
 
@@ -146,26 +151,29 @@ function setupDefaultMocks() {
     }
   })
 
-  mockSheets.addClient.mockResolvedValue(undefined)
-  mockSheets.updateClient.mockResolvedValue(undefined)
-  mockSheets.renameClient.mockResolvedValue({ prestations: 2, paiements: 1, depenses: 0 })
-  mockSheets.deleteClient.mockResolvedValue(undefined)
-  mockSheets.addTypePrestation.mockResolvedValue(undefined)
-  mockSheets.updateTypePrestation.mockResolvedValue(undefined)
-  mockSheets.renameTypePrestation.mockResolvedValue({ prestations: 3 })
-  mockSheets.deleteTypePrestation.mockResolvedValue(undefined)
-  mockSheets.addPrestation.mockResolvedValue(undefined)
-  mockSheets.updatePrestation.mockResolvedValue(undefined)
-  mockSheets.deletePrestation.mockResolvedValue(undefined)
-  mockSheets.addPaiement.mockResolvedValue(undefined)
-  mockSheets.updatePaiement.mockResolvedValue(undefined)
-  mockSheets.deletePaiement.mockResolvedValue(undefined)
-  mockSheets.addDepense.mockResolvedValue(undefined)
-  mockSheets.updateDepense.mockResolvedValue(undefined)
-  mockSheets.deleteDepense.mockResolvedValue(undefined)
+  mockMutations.addClient.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.updateClient.mockImplementation(async () =>
+    mutationOutcome({ prestations: 2, paiements: 1, depenses: 0 })
+  )
+  mockMutations.deleteClient.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.addTypePrestation.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.updateTypePrestation.mockImplementation(async () => mutationOutcome({ prestations: 3 }))
+  mockMutations.deleteTypePrestation.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.addPrestation.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.updatePrestation.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.deletePrestation.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.addPaiement.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.updatePaiement.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.deletePaiement.mockImplementation(async () =>
+    mutationOutcome({ facture: undefined, recu: undefined })
+  )
+  mockMutations.setPaiementDocument.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.addDepense.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.updateDepense.mockImplementation(async () => mutationOutcome(undefined))
+  mockMutations.deleteDepense.mockImplementation(async () => mutationOutcome(undefined))
 
   mockSetup.runMigrations.mockResolvedValue(undefined)
-  mockSetup.getSchemaVersion.mockResolvedValue(3)
+  mockSetup.getSchemaVersion.mockResolvedValue(6)
   mockSetup.getSafeMode.mockResolvedValue(true)
   mockSheets.runDatabaseAudit.mockResolvedValue({
     issues: [],
@@ -179,6 +187,14 @@ function setupDefaultMocks() {
 
   mockDocs.generateFacture.mockResolvedValue('https://drive.google.com/file/new-facture')
   mockDocs.generateRecu.mockResolvedValue('https://drive.google.com/file/new-recu')
+  mockDocs.trashDriveFile.mockResolvedValue(undefined)
+}
+
+async function mutationOutcome<T>(result: T) {
+  return {
+    snapshot: await mockSheets.loadSnapshot() as unknown as WriteSnapshot,
+    result,
+  }
 }
 
 async function renderDataHook() {
@@ -262,7 +278,7 @@ describe('DataContext', () => {
           'Les données ne sont pas complètement chargées. Rafraîchissez avant de modifier.'
         )
       })
-      expect(mockSheets.addClient).not.toHaveBeenCalled()
+      expect(mockMutations.addClient).not.toHaveBeenCalled()
     })
 
     it('allows mutations during a refresh of the loaded account and spreadsheet', async () => {
@@ -289,10 +305,10 @@ describe('DataContext', () => {
         await result.current.addClient({ nom: 'Added during refresh', email: '' })
       })
 
-      expect(mockSheets.addClient).toHaveBeenCalledWith({
+      expect(mockMutations.addClient).toHaveBeenCalledWith({
         nom: 'Added during refresh',
         email: '',
-      })
+      }, expect.any(Boolean))
 
       await act(async () => {
         resolveBackgroundRefresh({
@@ -367,7 +383,7 @@ describe('DataContext', () => {
           'Les données ne sont pas complètement chargées. Rafraîchissez avant de modifier.'
         )
       })
-      expect(mockSheets.addClient).not.toHaveBeenCalled()
+      expect(mockMutations.addClient).not.toHaveBeenCalled()
 
       const latestSnapshot = {
         clients: [{ nom: 'Latest', email: '' }],
@@ -405,7 +421,7 @@ describe('DataContext', () => {
     })
 
     it('blocks refresh for a schema version newer than the application', async () => {
-      mockSetup.getSchemaVersion.mockResolvedValueOnce(6)
+      mockSetup.getSchemaVersion.mockResolvedValueOnce(7)
       const { result } = await renderDataHook()
       expect(result.current.dataReady).toBe(false)
       expect(result.current.error).toBe(
@@ -415,575 +431,167 @@ describe('DataContext', () => {
     })
   })
 
-  // ==================== Clients ====================
+  // ==================== Transaction mutations ====================
 
-  describe('clients', () => {
-    it('addClient calls service, refreshes, and notifies', async () => {
+  describe('transaction mutations', () => {
+    it('passes the original entity to the service and applies its returned snapshot', async () => {
       const { result } = await renderDataHook()
-      const newClient = { nom: 'New Client', email: 'new@example.fr' }
-      await act(async () => {
-        await result.current.addClient(newClient)
+      const original = result.current.clients[0]
+      const updated = { ...original, telephone: '0611111111' }
+      const baseSnapshot = await mockSheets.loadSnapshot()
+      mockMutations.updateClient.mockResolvedValueOnce({
+        snapshot: { ...baseSnapshot, clients: [updated, ...baseSnapshot.clients.slice(1)] } as unknown as WriteSnapshot,
+        result: { prestations: 0, paiements: 0, depenses: 0 },
       })
-      expect(mockSheets.addClient).toHaveBeenCalledWith(newClient)
-      expect(mockSheets.getClients).toHaveBeenCalledTimes(2) // initial + refresh
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Client ajouté avec succès')
-    })
 
-    it('updateClient calls service with actual _rowNumber', async () => {
-      const { result } = await renderDataHook()
-      const updated = { ...mockClients[1], email: 'updated@example.fr' }
       await act(async () => {
-        await result.current.updateClient(1, updated)
+        await result.current.updateClient(original, updated)
       })
-      // mockClients[1]._rowNumber = 1
-      expect(mockSheets.updateClient).toHaveBeenCalledWith(1, updated)
+
+      expect(mockMutations.updateClient).toHaveBeenCalledWith(original, updated, true)
+      expect(result.current.clients[0].telephone).toBe('0611111111')
       expect(mockNotifySuccess).toHaveBeenCalledWith('Client modifié avec succès')
     })
 
-    it('updateClient renames via renameClient cascade and refreshes all', async () => {
+    it('refreshes and rethrows a stale-entity error', async () => {
       const { result } = await renderDataHook()
-      const renamed = { ...mockClients[1], nom: 'Martin et Fils' }
+      const original = result.current.clients[0]
+      mockMutations.updateClient.mockRejectedValueOnce(new StaleDataError())
+
       await act(async () => {
-        await result.current.updateClient(1, renamed)
+        await expect(result.current.updateClient(original, original)).rejects.toBeInstanceOf(StaleDataError)
       })
-      expect(mockSheets.renameClient).toHaveBeenCalledWith(1, renamed, 'Martin & Co')
-      expect(mockSheets.updateClient).not.toHaveBeenCalled()
-      expect(mockSheets.getClients).toHaveBeenCalledTimes(2) // initial + refreshAll
-      expect(mockSheets.getPrestations).toHaveBeenCalledTimes(2)
-      expect(mockNotifySuccess).toHaveBeenCalledWith(
-        'Client renommé : 2 prestation(s), 1 paiement(s), 0 dépense(s) mis à jour'
-      )
+
+      expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(2)
+      expect(result.current.dataReady).toBe(true)
     })
 
-    it('updateClient without name change does not trigger rename', async () => {
+    it('treats a committed mutation with a failed refresh as success', async () => {
       const { result } = await renderDataHook()
+      mockMutations.addClient.mockRejectedValueOnce(new CommittedRefreshError(undefined))
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('refresh unavailable'))
+
       await act(async () => {
-        await result.current.updateClient(0, { ...mockClients[0], telephone: '0611111111' })
+        await expect(
+          result.current.addClient({ ...mockClients[0], nom: 'Committed' })
+        ).resolves.toBeUndefined()
       })
-      expect(mockSheets.updateClient).toHaveBeenCalled()
-      expect(mockSheets.renameClient).not.toHaveBeenCalled()
+
+      expect(mockNotifySuccess).toHaveBeenCalledWith('Client ajouté avec succès')
+      expect(mockNotifyError).toHaveBeenCalledWith('refresh unavailable')
+      expect(result.current.error).toBe('refresh unavailable')
     })
 
-    it('addClient rejects a duplicate name (accent/case-insensitive)', async () => {
+    it('does not trash payment documents when deleting a payment', async () => {
       const { result } = await renderDataHook()
+      const payment = result.current.paiements[0]
+      mockMutations.deletePaiement.mockImplementationOnce(async () => mutationOutcome({
+        facture: 'https://drive.google.com/file/facture',
+        recu: 'https://drive.google.com/file/recu',
+      }))
+
       await act(async () => {
-        await expect(result.current.addClient({ nom: 'dupont sarl', email: '' })).rejects.toThrow(
-          'Un client portant ce nom existe déjà.'
+        await result.current.deletePaiement(payment)
+      })
+
+      expect(mockMutations.deletePaiement).toHaveBeenCalledWith(payment, true)
+      expect(mockDocs.trashDriveFile).not.toHaveBeenCalled()
+      expect(hoisted.notificationValue.warning).not.toHaveBeenCalled()
+    })
+
+    it('trashes a newly generated PDF if its link cannot be committed', async () => {
+      const { result } = await renderDataHook()
+      const payment = result.current.paiements.find((item) => !item.facture)!
+      mockMutations.setPaiementDocument.mockRejectedValueOnce(new Error('link write failed'))
+
+      await act(async () => {
+        await expect(result.current.generateFactureForPaiement(payment)).rejects.toThrow(
+          'link write failed'
         )
       })
-      expect(mockSheets.addClient).not.toHaveBeenCalled()
-      expect(mockNotifyError).toHaveBeenCalledWith('Un client portant ce nom existe déjà.')
+
+      expect(mockDocs.trashDriveFile).toHaveBeenCalledWith('https://drive.google.com/file/new-facture')
     })
 
-    it('addClient rejects the reserved "Mon compte" name', async () => {
+    it('keeps a generated PDF when the committed link refresh fails', async () => {
       const { result } = await renderDataHook()
+      const payment = result.current.paiements.find((item) => !item.facture)!
+      mockMutations.setPaiementDocument.mockRejectedValueOnce(
+        new CommittedRefreshError(undefined)
+      )
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('refresh unavailable'))
+
       await act(async () => {
-        await expect(result.current.addClient({ nom: 'mon compte', email: '' })).rejects.toThrow(
-          'Ce nom est réservé.'
+        await expect(result.current.generateFactureForPaiement(payment)).resolves.toBe(
+          'https://drive.google.com/file/new-facture'
         )
       })
-      expect(mockSheets.addClient).not.toHaveBeenCalled()
-    })
 
-    it('updateClient rejects renaming to an existing name, keeping own name is fine', async () => {
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await expect(
-          result.current.updateClient(1, { ...mockClients[1], nom: 'Association locale' })
-        ).rejects.toThrow('Un client portant ce nom existe déjà.')
-      })
-      expect(mockSheets.renameClient).not.toHaveBeenCalled()
-      expect(mockSheets.updateClient).not.toHaveBeenCalled()
-    })
-
-    it('getClientByName returns matching client', async () => {
-      const { result } = await renderDataHook()
-      const client = result.current.getClientByName('Dupont SARL')
-      expect(client).toBeDefined()
-      expect(client?.email).toBe('dupont@example.fr')
-    })
-
-    it('getClientByName returns undefined for unknown name', async () => {
-      const { result } = await renderDataHook()
-      expect(result.current.getClientByName('Unknown')).toBeUndefined()
-    })
-
-    it('deleteClient succeeds for client with no relations', async () => {
-      const isolatedClients = [
-        ...mockClients,
-        { nom: 'Isolated Client', email: 'isolated@example.fr', _rowNumber: 3 },
-      ]
-      mockSheets.getClients.mockResolvedValue({ data: isolatedClients })
-
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await result.current.deleteClient(3)
-      })
-      expect(mockSheets.deleteClient).toHaveBeenCalledWith(3)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Client supprimé avec succès')
-    })
-
-    it('deleteClient rejects client with prestations', async () => {
-      const { result } = await renderDataHook()
-      // mockClients[0] = 'Dupont SARL' has prestations
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.deleteClient(0) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('prestations ou paiements associés')
-      expect(mockSheets.deleteClient).not.toHaveBeenCalled()
-      expect(mockNotifyError).toHaveBeenCalledWith(
-        expect.stringContaining('prestations ou paiements')
-      )
-    })
-
-    it('deleteClient rejects client with paiements', async () => {
-      const { result } = await renderDataHook()
-      // mockClients[1] = 'Martin & Co' has paiements
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.deleteClient(1) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('prestations ou paiements associés')
-      expect(mockSheets.deleteClient).not.toHaveBeenCalled()
-    })
-
-    it('deleteClient rejects client with depenses only', async () => {
-      const clientsWithDepenseOnly = [
-        { nom: 'Depense Client', email: 'dep@example.fr', _rowNumber: 0 },
-      ]
-      const depensesForClient = [
-        { date: '2026-03-01', compte: 'Depense Client', montant: 100, description: 'test', _rowNumber: 0 },
-      ]
-      mockSheets.getClients.mockResolvedValue({ data: clientsWithDepenseOnly })
-      mockSheets.getPrestations.mockResolvedValue({ data: [] })
-      mockSheets.getPaiements.mockResolvedValue({ data: [] })
-      mockSheets.getDepenses.mockResolvedValue({ data: depensesForClient })
-
-      const { result } = await renderDataHook()
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.deleteClient(0) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('dépenses ou prestations associatives')
-      expect(mockSheets.deleteClient).not.toHaveBeenCalled()
-    })
-
-    it('addClient propagates service errors', async () => {
-      mockSheets.addClient.mockRejectedValue(new Error('API quota exceeded'))
-      const { result } = await renderDataHook()
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.addClient({ nom: 'X', email: 'x@x.fr' }) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toBe('API quota exceeded')
-      expect(mockNotifyError).toHaveBeenCalledWith('API quota exceeded')
-    })
-  })
-
-  // ==================== Types Prestations ====================
-
-  describe('typesPrestations', () => {
-    it('addTypePrestation calls service and refreshes', async () => {
-      const { result } = await renderDataHook()
-      const newType = { nom: 'Audit', montant_suggere: 750 }
-      await act(async () => {
-        await result.current.addTypePrestation(newType)
-      })
-      expect(mockSheets.addTypePrestation).toHaveBeenCalledWith(newType)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Type de prestation ajouté avec succès')
-    })
-
-    it('updateTypePrestation calls service with actual _rowNumber', async () => {
-      const { result } = await renderDataHook()
-      const updated = { ...mockTypesPrestations[2], montant_suggere: 900 }
-      await act(async () => {
-        await result.current.updateTypePrestation(2, updated)
-      })
-      expect(mockSheets.updateTypePrestation).toHaveBeenCalledWith(2, updated)
-    })
-
-    it('updateTypePrestation renames via renameTypePrestation cascade and refreshes all', async () => {
-      const { result } = await renderDataHook()
-      const renamed = { ...mockTypesPrestations[0], nom: 'Consultation' }
-      await act(async () => {
-        await result.current.updateTypePrestation(0, renamed)
-      })
-      expect(mockSheets.renameTypePrestation).toHaveBeenCalledWith(0, renamed, 'Conseil')
-      expect(mockSheets.updateTypePrestation).not.toHaveBeenCalled()
-      expect(mockSheets.getTypesPrestations).toHaveBeenCalledTimes(2)
-      expect(mockSheets.getPrestations).toHaveBeenCalledTimes(2) // refreshAll
-      expect(mockNotifySuccess).toHaveBeenCalledWith(
-        'Type de prestation renommé : 3 prestation(s) mise(s) à jour'
-      )
-    })
-
-    it('addTypePrestation rejects a duplicate name (accent/case-insensitive)', async () => {
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await expect(
-          result.current.addTypePrestation({ nom: 'developpement', montant_suggere: 100 })
-        ).rejects.toThrow('Un type de prestation portant ce nom existe déjà.')
-      })
-      expect(mockSheets.addTypePrestation).not.toHaveBeenCalled()
-      expect(mockNotifyError).toHaveBeenCalledWith(
-        'Un type de prestation portant ce nom existe déjà.'
-      )
-    })
-
-    it('updateTypePrestation rejects renaming to an existing name', async () => {
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await expect(
-          result.current.updateTypePrestation(0, { ...mockTypesPrestations[0], nom: 'formation' })
-        ).rejects.toThrow('Un type de prestation portant ce nom existe déjà.')
-      })
-      expect(mockSheets.renameTypePrestation).not.toHaveBeenCalled()
-      expect(mockSheets.updateTypePrestation).not.toHaveBeenCalled()
-    })
-
-    it('deleteTypePrestation succeeds for type with no prestations', async () => {
-      // 'Développement' (index 2) has no prestations in mock data
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await result.current.deleteTypePrestation(2)
-      })
-      expect(mockSheets.deleteTypePrestation).toHaveBeenCalledWith(2)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Type de prestation supprimé avec succès')
-    })
-
-    it('deleteTypePrestation rejects type with linked prestations', async () => {
-      const { result } = await renderDataHook()
-      // mockTypesPrestations[0] = 'Conseil' used by prestations[0] and prestations[2]
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.deleteTypePrestation(0) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('prestations associées')
-      expect(mockSheets.deleteTypePrestation).not.toHaveBeenCalled()
-    })
-
-    it('deleteTypePrestation rejects "Formation" with linked prestation', async () => {
-      const { result } = await renderDataHook()
-      // mockTypesPrestations[1] = 'Formation' used by prestations[1]
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.deleteTypePrestation(1) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('prestations associées')
-    })
-  })
-
-  // ==================== Prestations ====================
-
-  describe('prestations', () => {
-    it('addPrestation calls service and refreshes', async () => {
-      const { result } = await renderDataHook()
-      const newPrestation = {
-        date: '2026-03-20',
-        nom_client: 'Dupont SARL',
-        type_prestation: 'Conseil',
-        montant: 600,
-      }
-      await act(async () => {
-        await result.current.addPrestation(newPrestation)
-      })
-      expect(mockSheets.addPrestation).toHaveBeenCalledWith(newPrestation)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Prestation ajoutée avec succès')
-    })
-
-    it('updatePrestation calls service with actual _rowNumber', async () => {
-      const { result } = await renderDataHook()
-      const updated = { ...mockPrestations[0], montant: 750 }
-      await act(async () => {
-        await result.current.updatePrestation(0, updated)
-      })
-      expect(mockSheets.updatePrestation).toHaveBeenCalledWith(0, updated)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Prestation modifiée avec succès')
-    })
-
-    it('updatePrestation rejects invalid index', async () => {
-      const { result } = await renderDataHook()
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.updatePrestation(99, mockPrestations[0]) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('Invalid prestation index: 99')
-    })
-
-    it('deletePrestation calls service and refreshes', async () => {
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await result.current.deletePrestation(0)
-      })
-      expect(mockSheets.deletePrestation).toHaveBeenCalledWith(0)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Prestation supprimée avec succès')
-    })
-
-    it('deletePrestation rejects invalid index', async () => {
-      const { result } = await renderDataHook()
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.deletePrestation(-1) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('Invalid prestation index: -1')
-    })
-  })
-
-  // ==================== Paiements ====================
-
-  describe('paiements', () => {
-    it('addPaiement generates reference, adds, and links prestations', async () => {
-      const { result } = await renderDataHook()
-
-      // Set fake timers AFTER render so waitFor works, but before the
-      // mutation so generatePaiementID uses the controlled date.
-      vi.useFakeTimers()
-      vi.setSystemTime(new Date(2026, 2, 20)) // March 20, 2026
-
-      const newPaiement = {
-        reference: '',
-        client: 'Dupont SARL',
-        total: 500,
-      }
-      await act(async () => {
-        await result.current.addPaiement(newPaiement, [0])
-      })
-
-      expect(mockSheets.addPaiement).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reference: expect.stringMatching(/^260320\d{4}$/),
-          client: 'Dupont SARL',
-          total: 500,
-        })
-      )
-
-      // Should update the linked prestation with paiement_id
-      expect(mockSheets.updatePrestation).toHaveBeenCalledWith(
-        0,
-        expect.objectContaining({
-          paiement_id: expect.stringMatching(/^260320\d{4}$/),
-        })
-      )
-
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Paiement créé avec succès')
-      vi.useRealTimers()
-    })
-
-    it('addPaiement targets the sheet row given by the row number, not the array index', async () => {
-      // Mock prestations where array index (0) has _rowNumber = 5
-      mockSheets.getPrestations.mockResolvedValueOnce({
-        data: [
-          {
-            date: '2026-03-01',
-            nom_client: 'Dupont SARL',
-            type_prestation: 'Conseil',
-            montant: 500,
-            paiement_id: '',
-            associatif: false,
-            _rowNumber: 5,
-          },
-        ],
-      })
-
-      const { result } = await renderDataHook()
-      const newPaiement = { reference: '', client: 'Dupont SARL', total: 500 }
-
-      await act(async () => {
-        await result.current.addPaiement(newPaiement, [5])
-      })
-
-      // Should call sheetsService.updatePrestation with the row number (5)
-      expect(mockSheets.updatePrestation).toHaveBeenCalledWith(
-        5,
-        expect.objectContaining({
-          nom_client: 'Dupont SARL',
-          paiement_id: expect.any(String),
-        })
-      )
-    })
-
-    it('addPaiement rejects an unknown row number without writing anything', async () => {
-      const { result } = await renderDataHook()
-      const paiement = { reference: '', client: 'Dupont SARL', total: 500 }
-
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.addPaiement(paiement, [99]) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('Prestation introuvable')
-      expect(mockSheets.addPaiement).not.toHaveBeenCalled()
-      expect(mockSheets.updatePrestation).not.toHaveBeenCalled()
-    })
-
-    it('addPaiement rejects a prestation already linked to a payment without writing anything', async () => {
-      const { result } = await renderDataHook()
-      // mockPrestations[1] has paiement_id '2603050001' and _rowNumber 1
-      const paiement = { reference: '', client: 'Martin & Co', total: 1200 }
-
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.addPaiement(paiement, [1]) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('déjà rattachée')
-      expect(mockSheets.addPaiement).not.toHaveBeenCalled()
-      expect(mockSheets.updatePrestation).not.toHaveBeenCalled()
-    })
-
-    it('addPaiement rejects associative prestations', async () => {
-      const { result } = await renderDataHook()
-      const paiement = { reference: '', client: 'Association Locale', total: 300 }
-
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.addPaiement(paiement, [2]) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('prestations associatives')
-      expect(mockSheets.addPaiement).not.toHaveBeenCalled()
-    })
-
-    it('updatePaiement calls service with actual _rowNumber', async () => {
-      const { result } = await renderDataHook()
-      const updated = { ...mockPaiements[1], mode_encaissement: 'cheque' as const }
-      await act(async () => {
-        await result.current.updatePaiement(1, updated)
-      })
-      expect(mockSheets.updatePaiement).toHaveBeenCalledWith(1, updated)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Paiement modifié avec succès')
-    })
-
-    it('deletePaiement calls service and refreshes', async () => {
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await result.current.deletePaiement(0)
-      })
-      expect(mockSheets.deletePaiement).toHaveBeenCalledWith(0)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Paiement supprimé avec succès')
-    })
-  })
-
-  // ==================== PDF Generation ====================
-
-  describe('generateFactureForPaiement', () => {
-    it('generates facture, updates paiement, and returns URL', async () => {
-      const { result } = await renderDataHook()
-      let url: string = ''
-      await act(async () => {
-        url = await result.current.generateFactureForPaiement(0)
-      })
-      expect(url).toBe('https://drive.google.com/file/new-facture')
-      expect(mockDocs.generateFacture).toHaveBeenCalledWith(
-        mockPaiements[0],
-        expect.objectContaining({ nom: 'Martin & Co' }),
-        expect.arrayContaining([expect.objectContaining({ paiement_id: '2603050001' })])
-      )
-      expect(mockSheets.updatePaiement).toHaveBeenCalledWith(
-        0,
-        expect.objectContaining({ facture: 'https://drive.google.com/file/new-facture' })
-      )
+      expect(mockDocs.trashDriveFile).not.toHaveBeenCalled()
       expect(mockNotifySuccess).toHaveBeenCalledWith('Facture générée avec succès')
+      expect(mockNotifyError).toHaveBeenCalledWith('refresh unavailable')
     })
 
-    it('throws when paiement not found', async () => {
+    it('refuses a receipt for an unencaissé payment before generating a PDF', async () => {
       const { result } = await renderDataHook()
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.generateFactureForPaiement(99) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toBe('Paiement not found')
-    })
+      const payment = result.current.paiements.find((item) => !item.date_encaissement)!
 
-    it('throws when client not found for paiement', async () => {
-      const orphanPaiements = [
-        { reference: '2603200001', client: 'Ghost Client', total: 100, _rowNumber: 0 },
-      ]
-      mockSheets.getPaiements.mockResolvedValue({ data: orphanPaiements })
-      const { result } = await renderDataHook()
-
-      let error: Error | undefined
       await act(async () => {
-        try { await result.current.generateFactureForPaiement(0) }
-        catch (e) { error = e as Error }
+        await expect(result.current.generateRecuForPaiement(payment)).rejects.toThrow(
+          'Un reçu ne peut être généré que pour un paiement encaissé.'
+        )
       })
-      expect(error?.message).toBe('Client not found')
-    })
-  })
 
-  describe('generateRecuForPaiement', () => {
-    it('generates recu for encaissé paiement', async () => {
-      const { result } = await renderDataHook()
-      let url: string = ''
-      await act(async () => {
-        url = await result.current.generateRecuForPaiement(0)
-      })
-      expect(url).toBe('https://drive.google.com/file/new-recu')
-      expect(mockDocs.generateRecu).toHaveBeenCalled()
-      expect(mockSheets.updatePaiement).toHaveBeenCalledWith(
-        0,
-        expect.objectContaining({ recu: 'https://drive.google.com/file/new-recu' })
-      )
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Reçu généré avec succès')
-    })
-
-    it('rejects non-encaissé paiement', async () => {
-      const { result } = await renderDataHook()
-      // mockPaiements[1] has no date_encaissement
-      let error: Error | undefined
-      await act(async () => {
-        try { await result.current.generateRecuForPaiement(1) }
-        catch (e) { error = e as Error }
-      })
-      expect(error?.message).toContain('not yet encaissé')
       expect(mockDocs.generateRecu).not.toHaveBeenCalled()
+      expect(mockMutations.setPaiementDocument).not.toHaveBeenCalled()
     })
-  })
 
-  // ==================== Depenses ====================
-
-  describe('depenses', () => {
-    it('addDepense calls service and refreshes', async () => {
+    it('commits a generated facture URL through setPaiementDocument', async () => {
       const { result } = await renderDataHook()
-      const newDepense = {
-        date: '2026-03-20',
-        compte: 'Mon compte',
-        montant: 200,
-        description: 'New expense',
+      const payment = result.current.paiements.find((item) => !item.facture)!
+      const url = 'https://drive.google.com/file/committed-facture'
+      const snapshot = await mockSheets.loadSnapshot()
+      const paiements = snapshot.paiements.map((current) => (
+        current.reference === payment.reference
+          ? { ...current, facture: url }
+          : current
+      ))
+      mockMutations.setPaiementDocument.mockResolvedValueOnce({
+        snapshot: { ...snapshot, paiements } as unknown as WriteSnapshot,
+        result: undefined,
+      })
+      mockDocs.generateFacture.mockResolvedValueOnce(url)
+
+      await act(async () => {
+        await expect(result.current.generateFactureForPaiement(payment)).resolves.toBe(url)
+      })
+
+      expect(mockMutations.setPaiementDocument).toHaveBeenCalledWith(
+        payment,
+        'facture',
+        url,
+        true
+      )
+      expect(
+        result.current.paiements.find((current) => current.reference === payment.reference)?.facture
+      ).toBe(url)
+    })
+
+    it('throws for a facture when the payment client is unknown', async () => {
+      const { result } = await renderDataHook()
+      const payment = {
+        ...result.current.paiements.find((item) => !item.facture)!,
+        client: 'Unknown client',
       }
-      await act(async () => {
-        await result.current.addDepense(newDepense)
-      })
-      expect(mockSheets.addDepense).toHaveBeenCalledWith(newDepense)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Dépense ajoutée avec succès')
-    })
 
-    it('updateDepense calls service with actual _rowNumber', async () => {
-      const { result } = await renderDataHook()
-      const updated = { ...mockDepenses[0], montant: 200 }
       await act(async () => {
-        await result.current.updateDepense(0, updated)
+        await expect(result.current.generateFactureForPaiement(payment)).rejects.toThrow(
+          'Client introuvable pour ce paiement.'
+        )
       })
-      expect(mockSheets.updateDepense).toHaveBeenCalledWith(0, updated)
-    })
 
-    it('deleteDepense calls service and refreshes', async () => {
-      const { result } = await renderDataHook()
-      await act(async () => {
-        await result.current.deleteDepense(1)
-      })
-      expect(mockSheets.deleteDepense).toHaveBeenCalledWith(1)
-      expect(mockNotifySuccess).toHaveBeenCalledWith('Dépense supprimée avec succès')
+      expect(mockDocs.generateFacture).not.toHaveBeenCalled()
+      expect(mockMutations.setPaiementDocument).not.toHaveBeenCalled()
     })
   })
 
@@ -1082,7 +690,7 @@ describe('DataContext', () => {
     it('runs the audit after deletePaiement', async () => {
       const { result } = await renderDataHook()
       await act(async () => {
-        await result.current.deletePaiement(0)
+        await result.current.deletePaiement(result.current.paiements[0])
       })
       await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
     })
@@ -1090,7 +698,8 @@ describe('DataContext', () => {
     it('runs the audit after generateFactureForPaiement', async () => {
       const { result } = await renderDataHook()
       await act(async () => {
-        await result.current.generateFactureForPaiement(0)
+        const payment = result.current.paiements.find((item) => !item.facture)!
+        await result.current.generateFactureForPaiement(payment)
       })
       await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalled())
     })
@@ -1105,7 +714,7 @@ describe('DataContext', () => {
     })
 
     it('runs the audit even when the mutation fails', async () => {
-      mockSheets.addPrestation.mockRejectedValueOnce(new Error('sheet write failed'))
+      mockMutations.addPrestation.mockRejectedValueOnce(new Error('sheet write failed'))
       const { result } = await renderDataHook()
       await act(async () => {
         await expect(result.current.addPrestation(mockPrestations[0])).rejects.toThrow()

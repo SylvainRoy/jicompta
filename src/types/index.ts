@@ -8,12 +8,14 @@ export interface Client {
   telephone?: string;
   adresse?: string;
   numero_siret?: string;
+  id?: string;
   _rowNumber?: number; // Internal: actual row number in Google Sheets
 }
 
 export interface TypePrestation {
   nom: string;
   montant_suggere: number;
+  id?: string;
   _rowNumber?: number; // Internal: actual row number in Google Sheets
 }
 
@@ -25,6 +27,7 @@ export interface Prestation {
   paiement_id?: string;
   associatif?: boolean;
   notes?: string;
+  id?: string;
   _rowNumber?: number; // Internal: actual row number in Google Sheets (for updates)
 }
 
@@ -39,6 +42,7 @@ export interface Paiement {
   facture?: string; // URL
   recu?: string; // URL
   notes?: string;
+  id?: string;
   _rowNumber?: number; // Internal: actual row number in Google Sheets
 }
 
@@ -47,6 +51,7 @@ export interface Depense {
   compte: string; // "Mon compte" or client name
   montant: number;
   description: string;
+  id?: string;
   _rowNumber?: number; // Internal: actual row number in Google Sheets
 }
 

@@ -45,7 +45,7 @@ The app uses **React Context API** with a three-layer context structure:
    - **Most important context** - manages all business data
    - Loads data from Google Sheets when `isAuthenticated && isConfigured`
    - Provides CRUD operations for: clients, typesPrestations, prestations, paiements
-   - All mutations refresh data from Google Sheets to maintain sync
+   - Mutations use `src/services/mutations.ts`, then apply the fresh snapshot returned by the atomic transaction
    - Provides: `refreshAll()`, `addClient()`, `updateClient()`, etc.
 
 **Context Provider Order** (in `App.tsx`):
@@ -68,12 +68,15 @@ This order matters: ConfigContext depends on AuthContext, DataContext depends on
 4. `refreshAll()` runs schema migrations if needed → loads one validated snapshot of all business sheets → updates state
 
 **On User Action** (e.g., add client):
-1. User submits form → calls `addClient(client)` from DataContext
-2. `addClient()` → `sheetsService.addClient()` → Google Sheets API append
-3. After successful API call → `refreshClients()` → refetches the full snapshot
-4. State updates → React re-renders
+1. User submits a form → calls `addClient(client)` from DataContext
+2. DataContext asserts readiness and calls `mutationsService.addClient()`
+3. The mutation acquires the in-tab write lock, reads a fresh write snapshot, validates the entity and audit gate, then builds one atomic `spreadsheets.batchUpdate`
+4. Inserts use `appendCells`; updates name only the changed fields; the transaction increments `_Meta.revision` once and appends its business journal entry in the same batch
+5. DataContext applies the transaction's returned snapshot, notifies, and runs the safe-mode audit in `finally`
 
-**Important**: All mutations require `dataReady`; while a snapshot is unavailable they throw before making an API call. Refreshes are generation-ordered, and a failed refresh preserves the last good data while marking it unavailable. `refreshAll()` reports its failure after updating state; `refreshClients()` and the other compatibility refresh methods all refresh the full snapshot. When data is unavailable, `Layout` shows the error and a retry action.
+**Important**: Mutations require `dataReady`; while a snapshot is unavailable they throw before making a write request. Refreshes are generation-ordered, and a failed refresh preserves the last good data while marking it unavailable. `refreshAll()` reports its failure after updating state; `refreshClients()` and the other compatibility refresh methods all refresh the full snapshot. A stale entity triggers a refresh and is then rejected so the user can retry. When data is unavailable, `Layout` shows the error and a retry action.
+
+Sheets has no compare-and-set; a write from another device in the few-hundred-millisecond window between the revision re-read and `batchUpdate` cannot be detected.
 
 ## Google APIs Integration
 
@@ -81,7 +84,9 @@ This order matters: ConfigContext depends on AuthContext, DataContext depends on
 
 - **googleAuth.ts**: OAuth flow, token management, user info fetching
 - **googleSetup.ts**: Auto-setup wizard, Drive resource creation, config detection, schema migration framework
-- **googleSheets.ts**: All CRUD operations for the sheets (header-based column resolution for forward/backward compatibility)
+- **googleSheets.ts**: Consistent reads, write snapshots, header-based column resolution, audit reads, and best-effort non-business journal logging
+- **mutations.ts**: Entity-based business mutations built on the atomic transaction engine
+- **transaction.ts**: Fresh-snapshot validation, ID targeting, revision checks/retries, safe-mode gating, and atomic Sheets batch construction
 - **googleDocs.ts**: PDF generation (factures/reçus) via template copying and replacement
 
 ### Auto-Configuration System
@@ -103,19 +108,20 @@ The app can automatically detect existing setups or create new ones:
 
 ### Google Sheets Data Model
 
-**Row indexing**: Row 1 = headers, data starts at row 2. When calling API functions with `rowIndex`, use 0-based indexing (0 = first data row = row 2 in sheet).
+**Row indexing**: Row 1 = headers, data starts at row 2. `_rowNumber` is a zero-based, legacy fallback only for an original entity that has no stable ID; never use a list index or row number as the primary mutation target.
 
 **Header-based column resolution**: The app reads column names from the header row and maps data by name, not position. This ensures compatibility across app versions and resilience to column reordering. See `readSheetWithHeaders()` and `getColumnMap()` in `googleSheets.ts`.
 
 Business data is loaded with one `values:batchGet` request. Required headers are validated before the snapshot is exposed; reads use `UNFORMATTED_VALUE` and whole-sheet ranges so values do not depend on the spreadsheet's display locale.
 
 **Sheets structure**:
-- `Clients`: nom, email, telephone, adresse, numero_siret
-- `TypeDePrestation`: nom, montant_suggere
-- `Prestation`: date, nom_client, type_prestation, montant, paiement_id, associatif, notes
-- `Paiement`: reference, client, total, date_encaissement, mode_encaissement, facture, recu, notes
-- `Depense`: date, compte, montant, description
-- `_Meta` (hidden): key, value — stores `schema_version`
+- `Clients`: nom, email, telephone, adresse, numero_siret, id
+- `TypeDePrestation`: nom, montant_suggere, id
+- `Prestation`: date, nom_client, type_prestation, montant, paiement_id, associatif, notes, id
+- `Paiement`: reference, client, total, date_encaissement, mode_encaissement, facture, recu, notes, id
+- `Depense`: date, compte, montant, description, id
+- `_Meta` (hidden): key, value — stores `schema_version`, `revision`, `last_paiement_reference`, and settings such as `safe_mode`
+- `Journal`: business transaction journal entries are appended in the same atomic batch as the mutation
 
 **Key relationships**:
 - `Prestation.nom_client` → `Client.nom`
@@ -124,7 +130,9 @@ Business data is loaded with one `values:batchGet` request. Required headers are
 - `Paiement.client` → `Client.nom`
 - `Depense.compte` → `Client.nom` or `"Mon compte"`
 
-Names act as foreign keys and must be unique (checked accent/case-insensitively via `isNameTaken`). Renames cascade atomically to all referencing rows in a single `spreadsheets.batchUpdate` via `renameClient()` / `renameTypePrestation()` in `googleSheets.ts`.
+Names act as foreign keys and must be unique (checked accent/case-insensitively). Renames cascade atomically to all referencing rows in the same transaction. Mutations target entities by stable `id`; legacy entities without an ID may fall back to their original `_rowNumber` only after persisted values are checked for staleness.
+
+**Append behavior**: Business inserts and transaction journal rows use `appendCells` within `spreadsheets.batchUpdate`, not `values.append`; this keeps placement and related updates atomic. Field-level updates preserve unknown/custom columns, including columns beyond Z.
 
 ### Schema Migration Framework
 
@@ -173,7 +181,7 @@ Use `formatCurrency(amount)` utility for all currency displays.
 Format: `yymmddnnnn` (year + month + day + sequence number)
 Example: `2603150001` = March 15, 2026, payment #1
 
-Generated by `generatePaiementID(existingRefs)` in `src/utils/validators.ts`.
+Allocated by `mutations.ts` from fresh payment references and `_Meta.last_paiement_reference`, so deleting a payment never reuses its reference. The counter is updated in the same atomic transaction as the payment and prestation links.
 
 ### Entity Naming (French)
 
