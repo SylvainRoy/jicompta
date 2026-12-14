@@ -250,6 +250,20 @@ describe('safe backup restore', () => {
     expect(journal.some((row) => row[3] === 'Backup Only')).toBe(false);
   });
 
+  it('restores when live business headers are damaged', async () => {
+    emulator.setSheet(
+      'Prestation',
+      ['date', 'nom_client', 'type_prestation', 'paiement_id', 'associatif', 'notes', 'id'],
+      [['2026-06-01', 'Current Client', 'Current Type', '', false, '', 'current-prestation']]
+    );
+
+    await restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId);
+
+    expect(emulator.raw('Prestation')[0]).toEqual(PRESTATION_HEADERS);
+    expect(emulator.raw('Prestation')[1][3]).toBe(89.95);
+    expect(emulator.batchUpdateCalls).toHaveLength(1);
+  });
+
   it('leaves current data unchanged when the restore batch fails and still creates a safety backup', async () => {
     const before = emulator.raw('Clients');
     emulator.failNextBatchUpdate(503);

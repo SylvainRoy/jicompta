@@ -327,7 +327,11 @@ const DATA_SHEETS = [
 
 export function parseSnapshotValues(
   valuesByTab: Partial<Record<DataSheetTab, unknown[][]>>,
-  options: { cacheColumnMaps?: boolean; allowMissingSheets?: boolean } = {}
+  options: {
+    cacheColumnMaps?: boolean;
+    allowMissingSheets?: boolean;
+    allowMissingColumns?: boolean;
+  } = {}
 ): DataSnapshot {
   const sheets = {} as Record<DataSheetTab, SnapshotSheet>;
   for (const tab of DATA_SHEETS) {
@@ -343,7 +347,7 @@ export function parseSnapshotValues(
       if (normalized) columns[normalized] = columnIndex;
     });
     for (const requiredColumn of REQUIRED_COLUMNS[tab]) {
-      if (columns[requiredColumn] === undefined) {
+      if (!options.allowMissingColumns && columns[requiredColumn] === undefined) {
         throw new Error(`Colonne "${requiredColumn}" manquante dans la feuille "${tab}"`);
       }
     }
@@ -385,10 +389,14 @@ async function readRange(range: string): Promise<unknown[][]> {
 /**
  * Load and parse all business sheets from one consistent batch read.
  */
-export async function loadSnapshot(options: { forWrite: true }): Promise<WriteSnapshot>;
-export async function loadSnapshot(options?: { forWrite?: false }): Promise<DataSnapshot>;
 export async function loadSnapshot(
-  options: { forWrite?: boolean } = {}
+  options: { forWrite: true; allowMissingColumns?: boolean }
+): Promise<WriteSnapshot>;
+export async function loadSnapshot(
+  options?: { forWrite?: false; allowMissingColumns?: boolean }
+): Promise<DataSnapshot>;
+export async function loadSnapshot(
+  options: { forWrite?: boolean; allowMissingColumns?: boolean } = {}
 ): Promise<DataSnapshot | WriteSnapshot> {
   const tabs = DATA_SHEETS;
   const metaRowsBeforeData = options.forWrite
@@ -404,7 +412,10 @@ export async function loadSnapshot(
   const valuesByTab = Object.fromEntries(
     tabs.map((tab, index) => [tab, response.valueRanges?.[index]?.values || []])
   ) as Partial<Record<DataSheetTab, unknown[][]>>;
-  const snapshot = parseSnapshotValues(valuesByTab);
+  const snapshot = parseSnapshotValues(valuesByTab, {
+    cacheColumnMaps: !options.allowMissingColumns,
+    allowMissingColumns: options.allowMissingColumns,
+  });
 
   if (!options.forWrite) return snapshot;
   const metaRows = metaRowsBeforeData || [];

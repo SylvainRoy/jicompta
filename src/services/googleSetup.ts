@@ -1467,7 +1467,10 @@ export async function restoreFromBackup(
       currentSpreadsheetId,
       getConfigValue('folderComptabiliteId')
     );
-    const current = (await loadSnapshot({ forWrite: true })) as WriteSnapshot;
+    const current = (await loadSnapshot({
+      forWrite: true,
+      allowMissingColumns: true,
+    })) as WriteSnapshot;
     const requests: Record<string, unknown>[] = [];
 
     for (const tab of RESTORABLE_SHEETS) {
