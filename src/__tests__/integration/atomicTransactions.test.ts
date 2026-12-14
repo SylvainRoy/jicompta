@@ -717,6 +717,45 @@ describe('atomic transactions', () => {
     expect(emulator.raw('_Meta')[2][1]).toBe('0');
   });
 
+  it('reads metadata before data so a payment linking a selected prestation is refused', async () => {
+    const original = (await loadSnapshot()).prestations[0];
+    let metaReadStarted = false;
+    let concurrentPaymentAdded = false;
+    emulator.beforeRequest((request) => {
+      const pathname = decodeURIComponent(new URL(request.url).pathname);
+      if (pathname.endsWith('/values/_Meta!A1:B')) {
+        metaReadStarted = true;
+        return;
+      }
+      if (
+        !concurrentPaymentAdded &&
+        metaReadStarted &&
+        request.url.includes('values:batchGet')
+      ) {
+        concurrentPaymentAdded = true;
+        emulator.setSheet('Prestation', PRESTATION_HEADERS, [[
+          '2026-04-08', 'Client A', 'Conseil', 100, '2604080001', false, '', 'prestation-a',
+        ]]);
+        emulator.setSheet('Paiement', PAIEMENT_HEADERS, [
+          paymentRow('2604080001', 'Client A', 100, '', 'payment-concurrent'),
+        ]);
+        const meta = emulator.raw('_Meta');
+        meta[2][1] = 1;
+        emulator.setSheet('_Meta', ['key', 'value'], meta.slice(1));
+      }
+    });
+
+    await expect(
+      addPaiement({ client: 'Client A' }, [original], false)
+    ).rejects.toBeInstanceOf(StaleDataError);
+
+    expect(metaReadStarted).toBe(true);
+    expect(concurrentPaymentAdded).toBe(true);
+    expect(emulator.raw('Paiement')).toHaveLength(2);
+    expect(emulator.raw('Prestation')[1][4]).toBe('2604080001');
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
   it('refuses expenses for unknown accounts before appending', async () => {
     await expect(addDepense({
       date: '2026-04-08',
