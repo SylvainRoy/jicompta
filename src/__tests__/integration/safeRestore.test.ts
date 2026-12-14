@@ -260,6 +260,7 @@ describe('safe backup restore', () => {
   it('clears data rows but keeps the current header for sheets missing from a backup', async () => {
     const source = backupSheets();
     delete source.Depense;
+    source._Meta[1][1] = '0';
     getBackupCopies = installEmulator(emulator, source);
 
     await restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId);
@@ -267,6 +268,20 @@ describe('safe backup restore', () => {
     expect(emulator.raw('Depense')[0]).toEqual(DEPENSE_HEADERS);
     expect(emulator.raw('Depense')[1].every((value) => value === '')).toBe(true);
     expect(getBackupCopies()).toBe(1);
+  });
+
+  it('rejects a missing tab introduced by the backup schema before restore', async () => {
+    const source = backupSheets();
+    delete source.Depense;
+    getBackupCopies = installEmulator(emulator, source);
+
+    await expect(previewBackup(BACKUP_ID)).rejects.toThrow(/Sauvegarde corrompue.*Depense/);
+    await expect(
+      restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId)
+    ).rejects.toThrow(/Sauvegarde corrompue.*Depense/);
+
+    expect(getBackupCopies()).toBe(0);
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
   it('restores an older schema and migrations rebuild complete headers and IDs', async () => {

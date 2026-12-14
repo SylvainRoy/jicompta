@@ -1216,6 +1216,14 @@ const RESTORABLE_SHEETS = [
   SHEET_TABS.DEPENSE,
 ] as const;
 
+const DATA_SHEET_INTRODUCED_VERSION: Record<DataSheetTab, number> = {
+  [SHEET_TABS.CLIENTS]: 0,
+  [SHEET_TABS.TYPE_PRESTATION]: 0,
+  [SHEET_TABS.PRESTATION]: 0,
+  [SHEET_TABS.PAIEMENT]: 0,
+  [SHEET_TABS.DEPENSE]: 1,
+};
+
 function rawSnapshotSheet(values: unknown[][] | undefined, fallbackHeaders: string[]): SnapshotSheet {
   const rows = values || [];
   const headers = rows.length
@@ -1280,6 +1288,17 @@ async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
     }
   });
   const parsedVersion = Number.parseInt(metaValues.get('schema_version') || '0', 10);
+  const schemaVersion = Number.isFinite(parsedVersion) ? parsedVersion : 0;
+  const missingTab = RESTORABLE_SHEETS.find(
+    (tab) =>
+      !sheetNames.has(tab) &&
+      schemaVersion >= DATA_SHEET_INTRODUCED_VERSION[tab]
+  );
+  if (missingTab) {
+    throw new Error(
+      `Sauvegarde corrompue : la feuille "${missingTab}" est absente pour le schéma ${schemaVersion}.`
+    );
+  }
   const journal = rawSnapshotSheet(rangesByTitle.get(SHEET_TABS.JOURNAL), [
     'timestamp',
     'action',
@@ -1293,7 +1312,7 @@ async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
     snapshot,
     valuesByTab,
     meta: {
-      schemaVersion: Number.isFinite(parsedVersion) ? parsedVersion : 0,
+      schemaVersion,
       lastPaiementReference: metaValues.get('last_paiement_reference') || '',
     },
     metaSheet,
