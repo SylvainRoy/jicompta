@@ -5,19 +5,10 @@ import { API_LIMITS, STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockSheetsRows } from '../../mocks/data'
 import {
   getClients,
-  addClient,
-  updateClient,
-  deleteClient,
   getTypesPrestations,
-  addTypePrestation,
-  deleteTypePrestation,
   getPrestations,
-  addPrestation,
-  updatePrestationsPaiementId,
   getPaiements,
-  addPaiement,
   getDepenses,
-  addDepense,
   logAudit,
   runDatabaseAudit,
   clearColumnMapCache,
@@ -238,6 +229,73 @@ describe('googleSheets service', () => {
       expect(requestUrl?.searchParams.get('dateTimeRenderOption')).toBe('FORMATTED_STRING')
     })
 
+    it('loads write metadata, sheet dimensions, and parsed entity IDs', async () => {
+      let metadataUrl: URL | undefined
+      const defaults = [
+        mockSheetsRows.typesPrestations,
+        mockSheetsRows.prestations,
+        mockSheetsRows.paiements,
+        mockSheetsRows.depenses,
+      ]
+      server.use(
+        http.get(/\/v4\/spreadsheets\/[^/]+\/values:batchGet$/, () =>
+          HttpResponse.json({
+            valueRanges: [
+              { values: [['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id'], ['Ada', '', '', '', '', 'client-1']] },
+              ...defaults.map(({ headers, rows }) => ({ values: [headers, ...rows] })),
+            ],
+          })
+        ),
+        http.get(`${SHEETS_BASE}/:id`, ({ request }) => {
+          metadataUrl = new URL(request.url)
+          return HttpResponse.json({
+            sheets: ['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense', 'Journal', '_Meta']
+              .map((title, sheetId) => ({
+                properties: { title, sheetId, gridProperties: { rowCount: 100, columnCount: 12 } },
+              })),
+          })
+        }),
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
+          const path = decodeURIComponent(new URL(request.url).pathname)
+          const range = path.split('/values/')[1]
+          if (range.startsWith('Journal')) {
+            return HttpResponse.json({
+              values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']],
+            })
+          }
+          if (range.startsWith('_Meta')) {
+            return HttpResponse.json({
+              values: [
+                ['key', 'value'],
+                ['schema_version', '6'],
+                ['revision', '8'],
+                ['last_paiement_reference', '2603150004'],
+              ],
+            })
+          }
+          return new HttpResponse(null, { status: 404 })
+        })
+      )
+
+      const snapshot = await loadSnapshot({ forWrite: true })
+
+      expect(snapshot.clients[0].id).toBe('client-1')
+      expect(snapshot.sheetIds).toMatchObject({ Clients: 0, Journal: 5, _Meta: 6 })
+      expect(snapshot.dimensions.Journal).toEqual({ rowCount: 100, columnCount: 12 })
+      expect(snapshot.meta).toEqual({
+        schemaVersion: 6,
+        revision: 8,
+        lastPaiementReference: '2603150004',
+        rowIndexByKey: {
+          schema_version: 1,
+          revision: 2,
+          last_paiement_reference: 3,
+          key: 0,
+        },
+      })
+      expect(metadataUrl?.searchParams.get('fields')).toBe('sheets.properties(sheetId,title,gridProperties)')
+    })
+
     it('round-trips decimal amounts without locale-dependent parsing', async () => {
       const prestations = mockSheetsRows.prestations.rows.map((row) => [...row])
       prestations[0][3] = '45.5'
@@ -320,349 +378,17 @@ describe('googleSheets service', () => {
     })
   })
 
-  // ==================== WRITE operations ====================
-
-  describe('addClient', () => {
-    it('sends POST with correct values', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addClient({
-        nom: 'New Client',
-        email: 'new@test.fr',
-        telephone: '0600000000',
-        _rowNumber: -1,
-      })
-      const dataBody = capturedBodies[0]
-      expect(dataBody.values).toBeDefined()
-      expect(dataBody.values[0]).toContain('New Client')
-      expect(dataBody.values[0]).toContain('new@test.fr')
-    })
-
-    it('does not retry non-GET requests on server errors', async () => {
-      let calls = 0
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, () => {
-          calls++
-          return new HttpResponse(null, { status: 503 })
-        })
-      )
-
-      await expect(addClient({ nom: 'New Client', email: 'new@test.fr' })).rejects.toMatchObject({
-        status: 503,
-      })
-      expect(calls).toBe(1)
-    })
-  })
-
-  describe('updateClient', () => {
-    it('sends PUT to correct row range', async () => {
-      let capturedUrl = ''
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
-          capturedUrl = decodeURIComponent(request.url)
-          return HttpResponse.json({ updatedRows: 1 })
-        })
-      )
-      await updateClient(0, {
-        nom: 'Updated Client',
-        email: 'updated@test.fr',
-        _rowNumber: 0,
-      })
-      expect(capturedUrl).toContain('A2')
-    })
-  })
-
-  describe('deleteClient', () => {
-    it('writes empty row to the correct range', async () => {
-      let capturedBody: any = null
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBody = await request.json()
-          return HttpResponse.json({ updatedRows: 1 })
-        })
-      )
-      await deleteClient(1)
-      expect(capturedBody.values[0].every((v: string) => v === '')).toBe(true)
-    })
-  })
-
-  describe('addTypePrestation', () => {
-    it('appends with correct values', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addTypePrestation({ nom: 'Audit', montant_suggere: 1500, _rowNumber: -1 })
-      const dataBody = capturedBodies[0]
-      expect(dataBody.values[0]).toContain('Audit')
-      expect(dataBody.values[0]).toContain(1500)
-    })
-  })
-
-  describe('deleteTypePrestation', () => {
-    it('writes empty row', async () => {
-      let capturedBody: any = null
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBody = await request.json()
-          return HttpResponse.json({ updatedRows: 1 })
-        })
-      )
-      await deleteTypePrestation(0)
-      expect(capturedBody.values[0].every((v: string) => v === '')).toBe(true)
-    })
-  })
-
-  describe('addPrestation', () => {
-    it('sends associatif as TRUE/FALSE string', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addPrestation({
-        date: '2026-04-01',
-        nom_client: 'Test',
-        type_prestation: 'Conseil',
-        montant: 100,
-        associatif: true,
-        _rowNumber: -1,
-      })
-      expect(capturedBodies[0].values[0]).toContain('TRUE')
-    })
-
-    it('sends notes in the row', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addPrestation({
-        date: '2026-04-01',
-        nom_client: 'Test',
-        type_prestation: 'Conseil',
-        montant: 100,
-        associatif: false,
-        notes: 'Ma note',
-        _rowNumber: -1,
-      })
-      expect(capturedBodies[0].values[0]).toContain('Ma note')
-    })
-
-    it('sends empty string when notes is undefined', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addPrestation({
-        date: '2026-04-01',
-        nom_client: 'Test',
-        type_prestation: 'Conseil',
-        montant: 100,
-        associatif: false,
-        _rowNumber: -1,
-      })
-      // The notes column (index 6) should be empty string
-      const notesColIndex = mockSheetsRows.prestations.headers.indexOf('notes')
-      expect(capturedBodies[0].values[0][notesColIndex]).toBe('')
-    })
-  })
-
-  describe('updatePrestationsPaiementId', () => {
-    it('sends batchUpdate with correct cell references', async () => {
-      let capturedBody: any = null
-      server.use(
-        http.post(`${SHEETS_BASE}/:id/values\\:batchUpdate`, async ({ request }) => {
-          capturedBody = await request.json()
-          return HttpResponse.json({ totalUpdatedRows: 2 })
-        })
-      )
-      await updatePrestationsPaiementId([0, 2], 'PAY001')
-      expect(capturedBody.data).toHaveLength(2)
-      expect(capturedBody.data[0].values[0][0]).toBe('PAY001')
-      expect(capturedBody.data[0].range).toContain('E2')
-      expect(capturedBody.data[1].range).toContain('E4')
-    })
-  })
-
-  describe('addPaiement', () => {
-    it('appends with optional fields as empty strings', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addPaiement({
-        reference: 'REF001',
-        client: 'Client',
-        total: 1000,
-        _rowNumber: -1,
-      })
-      expect(capturedBodies[0].values[0]).toContain('REF001')
-      expect(capturedBodies[0].values[0]).toContain(1000)
-    })
-
-    it('sends notes in the row', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addPaiement({
-        reference: 'REF002',
-        client: 'Client',
-        total: 500,
-        notes: 'Note paiement',
-        _rowNumber: -1,
-      })
-      expect(capturedBodies[0].values[0]).toContain('Note paiement')
-    })
-
-    it('sends empty string when notes is undefined', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addPaiement({
-        reference: 'REF003',
-        client: 'Client',
-        total: 300,
-        _rowNumber: -1,
-      })
-      const notesColIndex = mockSheetsRows.paiements.headers.indexOf('notes')
-      expect(capturedBodies[0].values[0][notesColIndex]).toBe('')
-    })
-  })
-
-  describe('addDepense', () => {
-    it('appends depense row', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          capturedBodies.push(await request.json())
-          return HttpResponse.json({ updates: { updatedRows: 1 } })
-        })
-      )
-      await addDepense({
-        date: '2026-04-01',
-        compte: 'Mon compte',
-        montant: 200,
-        description: 'Test',
-        _rowNumber: -1,
-      })
-      expect(capturedBodies[0].values[0]).toContain('Mon compte')
-      expect(capturedBodies[0].values[0]).toContain(200)
-    })
-  })
-
-  // ==================== logAudit ====================
-
   describe('logAudit', () => {
-    it('appends an audit log entry to the Journal sheet', async () => {
-      const capturedBodies: any[] = []
+    it('appends audit details with appendCells and swallows journal write failures', async () => {
+      let capturedBody: any
+      clearColumnMapCache()
       server.use(
-        http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
-          const path = decodeURIComponent(new URL(request.url).pathname)
-          if (path.includes('Journal')) {
-            return HttpResponse.json({
-              values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']]
-            })
-          }
-        }),
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          const path = decodeURIComponent(new URL(request.url).pathname)
-          if (path.includes('Journal')) {
-            capturedBodies.push(await request.json())
-            return HttpResponse.json({ updates: { updatedRows: 1 } })
-          }
-        })
-      )
-
-      await logAudit(2, 5)
-
-      expect(capturedBodies).toHaveLength(1)
-      const values = capturedBodies[0].values[0]
-      expect(values).toContain('AUDIT')
-      expect(values).toContain('Audit')
-      expect(values).toContain('Base de données')
-      expect(values).toContain('Audit de la base de données : 2 erreur(s) et 5 avertissement(s) détecté(s)')
-      expect(values).toContain(JSON.stringify({ erreurs: 2, avertissements: 5 }))
-    })
-
-    it('appends audit log entry with detailed error and warning messages', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
-          const path = decodeURIComponent(new URL(request.url).pathname)
-          if (path.includes('Journal')) {
-            return HttpResponse.json({
-              values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']]
-            })
-          }
-        }),
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          const path = decodeURIComponent(new URL(request.url).pathname)
-          if (path.includes('Journal')) {
-            capturedBodies.push(await request.json())
-            return HttpResponse.json({ updates: { updatedRows: 1 } })
-          }
-        })
-      )
-
-      await logAudit([
-        { severity: 'erreur', categorie: 'Références croisées', message: 'Client "Inconnu" n\'existe pas' },
-        { severity: 'avertissement', categorie: 'Formats', message: 'Email "bad-email" invalide' },
-      ])
-
-      expect(capturedBodies).toHaveLength(1)
-      const values = capturedBodies[0].values[0]
-      expect(values).toContain('AUDIT')
-      expect(values).toContain('Audit de la base de données : 1 erreur(s) et 1 avertissement(s) détecté(s)')
-      expect(values).toContain(JSON.stringify({
-        erreurs: ['Client "Inconnu" n\'existe pas'],
-        avertissements: ['Email "bad-email" invalide'],
-      }))
-    })
-
-    it('uses the "Audit automatique (mode sécurisé)" label when automatique is set', async () => {
-      const capturedBodies: any[] = []
-      server.use(
-        http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
-          const path = decodeURIComponent(new URL(request.url).pathname)
-          if (path.includes('Journal')) {
-            return HttpResponse.json({
-              values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']]
-            })
-          }
-        }),
-        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
-          const path = decodeURIComponent(new URL(request.url).pathname)
-          if (path.includes('Journal')) {
-            capturedBodies.push(await request.json())
-            return HttpResponse.json({ updates: { updatedRows: 1 } })
-          }
+        http.get(`${SHEETS_BASE}/:id`, () => HttpResponse.json({
+          sheets: [{ properties: { sheetId: 17, title: 'Journal' } }],
+        })),
+        http.post(`${SHEETS_BASE}/:id\\:batchUpdate`, async ({ request }) => {
+          capturedBody = await request.json()
+          return HttpResponse.json({ replies: [{}] })
         })
       )
 
@@ -670,10 +396,21 @@ describe('googleSheets service', () => {
         { severity: 'erreur', categorie: 'Références croisées', message: 'Prestation orpheline' },
       ], undefined, { automatique: true })
 
-      expect(capturedBodies).toHaveLength(1)
-      const values = capturedBodies[0].values[0]
-      expect(values).toContain('AUDIT')
-      expect(values).toContain('Audit automatique (mode sécurisé) : 1 erreur(s) et 0 avertissement(s) détecté(s)')
+      const append = capturedBody.requests[0].appendCells
+      const values = append.rows[0].values.map((cell: any) => cell.userEnteredValue?.stringValue)
+      expect(append.sheetId).toBe(17)
+      expect(values[1]).toBe('AUDIT')
+      expect(values[4]).toContain('Audit automatique')
+      expect(values[6]).toContain('Prestation orpheline')
+
+      server.use(
+        http.get(`${SHEETS_BASE}/:id`, () => HttpResponse.json({
+          sheets: [{ properties: { sheetId: 17, title: 'Journal' } }],
+        })),
+        http.post(`${SHEETS_BASE}/:id\\:batchUpdate`, () => new HttpResponse(null, { status: 503 }))
+      )
+      clearColumnMapCache()
+      await expect(logAudit(1, 0)).resolves.toBeUndefined()
     })
   })
 
