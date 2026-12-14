@@ -1,7 +1,7 @@
 import type { Client, Depense, Paiement, Prestation, TypePrestation } from '@/types';
 import { toCents } from '@/utils/money';
 import { auditDatabaseReport } from '@/utils/auditDatabase';
-import { LATEST_SCHEMA_VERSION } from './googleSetup';
+import { getConfigValue, LATEST_SCHEMA_VERSION } from './googleSetup';
 import {
   loadSnapshot,
   sheetsRequest,
@@ -58,6 +58,12 @@ export class TransactionRejectedError extends Error {
   }
 }
 
+export class CommittedRefreshError<T = unknown> extends Error {
+  constructor(readonly result: T) {
+    super('La modification a été enregistrée, mais les données n’ont pas pu être actualisées.');
+    this.name = 'CommittedRefreshError';
+  }
+}
 const ENTITY_FIELDS: Record<DataSheet, string[]> = {
   Clients: ['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id'],
   TypeDePrestation: ['nom', 'montant_suggere', 'id'],
@@ -118,6 +124,9 @@ function samePersistedValue(field: string, left: unknown, right: unknown): boole
     };
     const leftCents = toAmountCents(left);
     const rightCents = toAmountCents(right);
+    if (!Number.isFinite(leftCents) && !Number.isFinite(rightCents)) {
+      return String(left ?? '').trim() === String(right ?? '').trim();
+    }
     return Number.isFinite(leftCents) && leftCents === rightCents;
   }
   if (BOOLEAN_FIELDS.has(field)) {
@@ -318,7 +327,8 @@ function buildRequests(
   snapshot: WriteSnapshot,
   operations: Op[],
   meta: Record<string, string>,
-  nextRevision: number
+  nextRevision: number,
+  txId: string
 ): Record<string, unknown>[] {
   const requests: Record<string, unknown>[] = [];
   const journalRows: Record<string, unknown>[][] = [];
@@ -398,7 +408,7 @@ function buildRequests(
   requests.push(updateCellsRequest(snapshot.sheetIds._Meta, revisionRow, 1, [nextRevision]));
 
   const missingMetaRows: unknown[][] = [];
-  for (const [key, value] of Object.entries(meta)) {
+  for (const [key, value] of Object.entries({ ...meta, last_tx_id: txId })) {
     const rowIndex = snapshot.meta.rowIndexByKey[key.toLowerCase()];
     if (rowIndex === undefined) {
       missingMetaRows.push([key, value]);
@@ -419,14 +429,18 @@ function buildRequests(
   return requests;
 }
 
-async function readCurrentRevision(): Promise<number> {
+async function readCurrentMetaValue(key: string): Promise<string | undefined> {
   const response = await sheetsRequest<{ values?: unknown[][] }>(
     `/values/${encodeURIComponent('_Meta!A1:B')}?valueRenderOption=UNFORMATTED_VALUE`
   );
   const row = (response.values || []).find(
-    (entry) => String(entry[0] ?? '').trim().toLowerCase() === 'revision'
+    (entry) => String(entry[0] ?? '').trim().toLowerCase() === key.toLowerCase()
   );
-  const value = Number.parseInt(String(row?.[1] ?? '0'), 10);
+  return row ? String(row[1] ?? '') : undefined;
+}
+
+async function readCurrentRevision(): Promise<number> {
+  const value = Number.parseInt((await readCurrentMetaValue('revision')) || '0', 10);
   return Number.isFinite(value) ? value : 0;
 }
 
@@ -451,6 +465,7 @@ export async function runTransaction<T>(
   opts: { safeMode: boolean }
 ): Promise<{ snapshot: WriteSnapshot; result: T }> {
   return withWriteLock(async () => {
+    const transactionSpreadsheetId = getConfigValue('spreadsheetId');
     for (let attempt = 0; attempt < 3; attempt++) {
       const snapshot = await loadSnapshot({ forWrite: true });
       if (snapshot.meta.schemaVersion > LATEST_SCHEMA_VERSION) {
@@ -492,19 +507,25 @@ export async function runTransaction<T>(
       }
 
       const nextRevision = snapshot.meta.revision + 1;
-      const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision);
+      const txId = crypto.randomUUID();
+      const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision, txId);
+      if (getConfigValue('spreadsheetId') !== transactionSpreadsheetId) {
+        throw new TransactionRejectedError('Le dépôt a changé pendant la modification. Réessayez.');
+      }
       try {
         await sheetsRequest(':batchUpdate', 'POST', { requests });
       } catch (error) {
         if (!isAmbiguousWriteFailure(error)) throw error;
-        const observedRevision = await readCurrentRevision().catch(() => undefined);
-        if (observedRevision !== nextRevision) throw error;
+        const observedTxId = await readCurrentMetaValue('last_tx_id').catch(() => undefined);
+        if (observedTxId !== txId) throw error;
       }
 
-      return {
-        snapshot: await loadSnapshot({ forWrite: true }),
-        result: plan.result,
-      };
+      try {
+        const refreshedSnapshot = await loadSnapshot({ forWrite: true });
+        return { snapshot: refreshedSnapshot, result: plan.result };
+      } catch {
+        throw new CommittedRefreshError(plan.result);
+      }
     }
 
     throw new TransactionRejectedError("Conflit d'écriture avec un autre appareil. Réessayez.");

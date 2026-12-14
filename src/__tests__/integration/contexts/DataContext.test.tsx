@@ -6,7 +6,7 @@ import * as sheetsService from '@/services/googleSheets'
 import * as docsService from '@/services/googleDocs'
 import * as setupService from '@/services/googleSetup'
 import * as mutationsService from '@/services/mutations'
-import { StaleDataError } from '@/services/transaction'
+import { CommittedRefreshError, StaleDataError } from '@/services/transaction'
 import type { WriteSnapshot } from '@/services/googleSheets'
 import {
   mockClients,
@@ -480,24 +480,37 @@ describe('DataContext', () => {
       expect(result.current.dataReady).toBe(true)
     })
 
-    it('trashes returned payment documents best-effort after deletion', async () => {
+    it('treats a committed mutation with a failed refresh as success', async () => {
+      const { result } = await renderDataHook()
+      mockMutations.addClient.mockRejectedValueOnce(new CommittedRefreshError(undefined))
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('refresh unavailable'))
+
+      await act(async () => {
+        await expect(
+          result.current.addClient({ ...mockClients[0], nom: 'Committed' })
+        ).resolves.toBeUndefined()
+      })
+
+      expect(mockNotifySuccess).toHaveBeenCalledWith('Client ajouté avec succès')
+      expect(mockNotifyError).toHaveBeenCalledWith('refresh unavailable')
+      expect(result.current.error).toBe('refresh unavailable')
+    })
+
+    it('does not trash payment documents when deleting a payment', async () => {
       const { result } = await renderDataHook()
       const payment = result.current.paiements[0]
       mockMutations.deletePaiement.mockImplementationOnce(async () => mutationOutcome({
         facture: 'https://drive.google.com/file/facture',
         recu: 'https://drive.google.com/file/recu',
       }))
-      mockDocs.trashDriveFile.mockRejectedValueOnce(new Error('Drive unavailable'))
 
       await act(async () => {
         await result.current.deletePaiement(payment)
       })
 
       expect(mockMutations.deletePaiement).toHaveBeenCalledWith(payment, true)
-      expect(mockDocs.trashDriveFile).toHaveBeenCalledTimes(2)
-      expect(hoisted.notificationValue.warning).toHaveBeenCalledWith(
-        expect.stringContaining('mis à la corbeille')
-      )
+      expect(mockDocs.trashDriveFile).not.toHaveBeenCalled()
+      expect(hoisted.notificationValue.warning).not.toHaveBeenCalled()
     })
 
     it('trashes a newly generated PDF if its link cannot be committed', async () => {
@@ -512,6 +525,25 @@ describe('DataContext', () => {
       })
 
       expect(mockDocs.trashDriveFile).toHaveBeenCalledWith('https://drive.google.com/file/new-facture')
+    })
+
+    it('keeps a generated PDF when the committed link refresh fails', async () => {
+      const { result } = await renderDataHook()
+      const payment = result.current.paiements.find((item) => !item.facture)!
+      mockMutations.setPaiementDocument.mockRejectedValueOnce(
+        new CommittedRefreshError(undefined)
+      )
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('refresh unavailable'))
+
+      await act(async () => {
+        await expect(result.current.generateFactureForPaiement(payment)).resolves.toBe(
+          'https://drive.google.com/file/new-facture'
+        )
+      })
+
+      expect(mockDocs.trashDriveFile).not.toHaveBeenCalled()
+      expect(mockNotifySuccess).toHaveBeenCalledWith('Facture générée avec succès')
+      expect(mockNotifyError).toHaveBeenCalledWith('refresh unavailable')
     })
 
     it('refuses a receipt for an unencaissé payment before generating a PDF', async () => {

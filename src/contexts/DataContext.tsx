@@ -9,7 +9,7 @@ import * as sheetsService from '@/services/googleSheets';
 import * as mutationsService from '@/services/mutations';
 import * as docsService from '@/services/googleDocs';
 import * as setupService from '@/services/googleSetup';
-import { StaleDataError } from '@/services/transaction';
+import { CommittedRefreshError, StaleDataError } from '@/services/transaction';
 import { DocumentAlreadyExistsError, type MutationOutcome } from '@/services/mutations';
 import { MON_COMPTE } from '@/constants';
 import { sumAmounts } from '@/utils/money';
@@ -308,6 +308,12 @@ export function DataProvider({ children }: DataProviderProps) {
       notifySuccess(successMessage(outcome.result));
       return outcome.result;
     } catch (error) {
+      if (error instanceof CommittedRefreshError) {
+        const result = error.result as T;
+        notifySuccess(successMessage(result));
+        await refreshAll().catch(() => {});
+        return result;
+      }
       if (error instanceof StaleDataError) await refreshAll().catch(() => {});
       const message = error instanceof Error ? error.message : 'La modification a échoué.';
       notifyError(message);
@@ -451,23 +457,9 @@ export function DataProvider({ children }: DataProviderProps) {
   const deletePaiement = useCallback(async (original: Paiement) => {
     await executeMutation(
       () => mutationsService.deletePaiement(original, safeModeRef.current),
-      () => 'Paiement supprimé avec succès',
-      async (documents) => {
-        const urls = [...new Set([documents.facture, documents.recu].filter((url): url is string => !!url))];
-        const failures: string[] = [];
-        for (const url of urls) {
-          try {
-            await docsService.trashDriveFile(url);
-          } catch {
-            failures.push(url);
-          }
-        }
-        if (failures.length > 0) {
-          notifyWarning('Paiement supprimé, mais un ou plusieurs documents n’ont pas pu être mis à la corbeille.');
-        }
-      }
+      () => 'Paiement supprimé avec succès'
     );
-  }, [executeMutation, notifyWarning]);
+  }, [executeMutation]);
 
   const generatePaiementDocument = useCallback(async (
     paiement: Paiement,
@@ -498,6 +490,11 @@ export function DataProvider({ children }: DataProviderProps) {
       notifySuccess(kind === 'facture' ? 'Facture générée avec succès' : 'Reçu généré avec succès');
       return generatedUrl;
     } catch (error) {
+      if (error instanceof CommittedRefreshError && generatedUrl) {
+        notifySuccess(kind === 'facture' ? 'Facture générée avec succès' : 'Reçu généré avec succès');
+        await refreshAll().catch(() => {});
+        return generatedUrl;
+      }
       if (generatedUrl) {
         try {
           await docsService.trashDriveFile(generatedUrl);

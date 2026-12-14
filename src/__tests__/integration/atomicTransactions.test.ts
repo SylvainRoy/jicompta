@@ -21,6 +21,7 @@ import {
   updateTypePrestation,
 } from '@/services/mutations';
 import {
+  CommittedRefreshError,
   runTransaction,
   StaleDataError,
   TransactionRejectedError,
@@ -158,7 +159,7 @@ describe('atomic transactions', () => {
     const requests = emulator.batchUpdateCalls[0].requests as {
       appendCells?: { sheetId: number };
     }[];
-    expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(3);
     expect(emulator.raw('Journal')).toHaveLength(3);
     expect(emulator.raw('Paiement')).toHaveLength(2);
     expect(emulator.raw('Paiement')[1][0]).toMatch(/^\d{10}$/);
@@ -166,6 +167,32 @@ describe('atomic transactions', () => {
     expect(emulator.raw('_Meta')[2][1]).toBe(1);
     expect(outcome.snapshot.meta.revision).toBe(1);
     expect(outcome.result).toBe(emulator.raw('Paiement')[1][0]);
+  });
+
+  it('does not reuse a deleted payment reference when the counter is from a later day', async () => {
+    vi.setSystemTime(new Date(2026, 3, 8, 12));
+    resetSheets({ lastReference: '2604090009' });
+    const firstSnapshot = await loadSnapshot({ forWrite: true });
+    const firstPayment = await addPaiement(
+      { client: 'Client A' },
+      [firstSnapshot.prestations[0]],
+      false
+    );
+
+    expect(firstPayment.result).toBe('2604080001');
+    await deletePaiement(firstPayment.snapshot.paiements[0], false);
+
+    const refreshed = await loadSnapshot({ forWrite: true });
+    const nextPayment = await addPaiement(
+      { client: 'Client A' },
+      [refreshed.prestations[0]],
+      false
+    );
+
+    expect(nextPayment.result).toBe('2604080002');
+    expect(emulator.raw('Journal')
+      .filter((row) => row[1] === 'AJOUT' && row[2] === 'Paiement')
+      .map((row) => row[3])).toEqual(['2604080001', '2604080002']);
   });
 
   it('rolls back a payment and all prestation links when the atomic batch is rejected', async () => {
@@ -251,7 +278,7 @@ describe('atomic transactions', () => {
       appendCells?: unknown;
     }[];
     expect(requests.filter((request) => request.updateCells)).toHaveLength(2);
-    expect(requests.filter((request) => request.appendCells)).toHaveLength(1);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
   });
 
   it.each(['conseil', 'CONSEIL', 'Cónseil'])(
@@ -535,6 +562,20 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(2);
   });
 
+  it('repairs a prestation when its unreadable amount is unchanged in the fresh snapshot', async () => {
+    resetSheets({
+      prestations: [
+        ['2026-04-08', 'Client A', 'Conseil', 'NaN', '', false, '', 'prestation-a'],
+      ],
+    });
+    const original = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await updatePrestation(original, { ...original, montant: 125 }, false);
+
+    expect(emulator.raw('Prestation')[1][3]).toBe(125);
+    expect(emulator.batchUpdateCalls).toHaveLength(1);
+  });
+
   it('self-heals a missing ID while safely targeting the legacy row by its original row number', async () => {
     clearColumnMapCache();
     emulator = new SheetsEmulator();
@@ -677,6 +718,24 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
+  it('refuses to set a receipt for a payment that is not encaissé', async () => {
+    resetSheets({
+      paiements: [paymentRow('2604080001', 'Client A', 100, '', 'payment-a')],
+    });
+    const original = (await loadSnapshot({ forWrite: true })).paiements[0];
+
+    await expect(
+      setPaiementDocument(
+        original,
+        'recu',
+        'https://drive.google.com/file/new-recu',
+        false
+      )
+    ).rejects.toThrow('Un reçu ne peut être généré que pour un paiement encaissé.');
+
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
   it('rejects a payment when a selected prestation amount is not finite and names it', async () => {
     clearColumnMapCache();
     emulator = new SheetsEmulator();
@@ -715,6 +774,45 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(0);
     expect(emulator.raw('Paiement')).toHaveLength(1);
     expect(emulator.raw('_Meta')[2][1]).toBe('0');
+  });
+
+  it('reads metadata before data so a payment linking a selected prestation is refused', async () => {
+    const original = (await loadSnapshot()).prestations[0];
+    let metaReadStarted = false;
+    let concurrentPaymentAdded = false;
+    emulator.beforeRequest((request) => {
+      const pathname = decodeURIComponent(new URL(request.url).pathname);
+      if (pathname.endsWith('/values/_Meta!A1:B')) {
+        metaReadStarted = true;
+        return;
+      }
+      if (
+        !concurrentPaymentAdded &&
+        metaReadStarted &&
+        request.url.includes('values:batchGet')
+      ) {
+        concurrentPaymentAdded = true;
+        emulator.setSheet('Prestation', PRESTATION_HEADERS, [[
+          '2026-04-08', 'Client A', 'Conseil', 100, '2604080001', false, '', 'prestation-a',
+        ]]);
+        emulator.setSheet('Paiement', PAIEMENT_HEADERS, [
+          paymentRow('2604080001', 'Client A', 100, '', 'payment-concurrent'),
+        ]);
+        const meta = emulator.raw('_Meta');
+        meta[2][1] = 1;
+        emulator.setSheet('_Meta', ['key', 'value'], meta.slice(1));
+      }
+    });
+
+    await expect(
+      addPaiement({ client: 'Client A' }, [original], false)
+    ).rejects.toBeInstanceOf(StaleDataError);
+
+    expect(metaReadStarted).toBe(true);
+    expect(concurrentPaymentAdded).toBe(true);
+    expect(emulator.raw('Paiement')).toHaveLength(2);
+    expect(emulator.raw('Prestation')[1][4]).toBe('2604080001');
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses expenses for unknown accounts before appending', async () => {
@@ -853,7 +951,7 @@ describe('atomic transactions', () => {
     const requests = emulator.batchUpdateCalls[0].requests as {
       appendCells?: { rows?: unknown[] };
     }[];
-    expect(requests.filter((request) => request.appendCells)).toHaveLength(1);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
     expect(
       requests.find((request) => request.appendCells)?.appendCells?.rows
     ).toHaveLength(4);
@@ -958,6 +1056,29 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(0);
   });
 
+  it('rejects a transaction if its configured spreadsheet changes before the batch', async () => {
+    let metaReads = 0;
+    emulator.beforeRequest((request) => {
+      const pathname = decodeURIComponent(new URL(request.url).pathname);
+      if (pathname.endsWith('/values/_Meta!A1:B')) {
+        metaReads++;
+        if (metaReads === 2) {
+          const config = JSON.parse(localStorage.getItem('jicompta_config') || '{}');
+          localStorage.setItem(
+            'jicompta_config',
+            JSON.stringify({ ...config, spreadsheetId: 'switched-spreadsheet' })
+          );
+        }
+      }
+    });
+
+    await expect(addClient({ nom: 'Wrong repository', email: '' }, false)).rejects.toThrow(
+      'Le dépôt a changé pendant la modification. Réessayez.'
+    );
+
+    expect(emulator.batchUpdateCalls).toHaveLength(0);
+  });
+
   it('recovers from an apply-then-network-error without duplicating rows', async () => {
     emulator.failNextBatchUpdate('network', { applyThenFail: true });
 
@@ -965,6 +1086,74 @@ describe('atomic transactions', () => {
 
     expect(result.snapshot.clients.filter((client) => client.nom === 'Applied')).toHaveLength(1);
     expect(emulator.raw('Clients').filter((row) => row[0] === 'Applied')).toHaveLength(1);
+    expect(emulator.raw('_Meta')[2][1]).toBe(1);
+  });
+
+  it('rethrows an ambiguous failure when another writer only advances the revision', async () => {
+    emulator.failNextBatchUpdate(503);
+    let failedBatchSeen = false;
+    let revisionBumped = false;
+    emulator.beforeRequest((request) => {
+      if (request.url.includes(':batchUpdate')) {
+        failedBatchSeen = true;
+        return;
+      }
+      const pathname = decodeURIComponent(new URL(request.url).pathname);
+      if (
+        failedBatchSeen &&
+        !revisionBumped &&
+        pathname.endsWith('/values/_Meta!A1:B')
+      ) {
+        revisionBumped = true;
+        const meta = emulator.raw('_Meta');
+        meta[2][1] = 1;
+        emulator.setSheet('_Meta', ['key', 'value'], meta.slice(1));
+      }
+    });
+
+    await expect(addClient({ nom: 'Unconfirmed', email: '' }, false)).rejects.toThrow(
+      'Injected 503 failure'
+    );
+
+    const meta = emulator.raw('_Meta');
+    expect(revisionBumped).toBe(true);
+    expect(meta.find((row) => row[0] === 'revision')?.[1]).toBe(1);
+    expect(meta.find((row) => row[0] === 'last_tx_id')).toBeUndefined();
+    expect(emulator.raw('Clients').some((row) => row[0] === 'Unconfirmed')).toBe(false);
+  });
+
+  it('reports a committed result when the post-commit snapshot cannot be loaded', async () => {
+    let batchStarted = false;
+    let postCommitReadFailed = false;
+    emulator.beforeRequest((request) => {
+      if (request.url.includes(':batchUpdate')) {
+        batchStarted = true;
+        return;
+      }
+      if (batchStarted && !postCommitReadFailed && request.url.includes('values:batchGet')) {
+        postCommitReadFailed = true;
+        emulator.failNext('values:batchGet', 400);
+      }
+    });
+
+    let caught: unknown;
+    try {
+      await runTransaction(() => ({
+        ops: [{
+          kind: 'insert',
+          sheet: 'Clients',
+          values: { nom: 'Committed', email: '', telephone: '', adresse: '', numero_siret: '' },
+        }],
+        result: 'committed-result',
+      }), { safeMode: false });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(CommittedRefreshError);
+    expect((caught as CommittedRefreshError<string>).result).toBe('committed-result');
+    expect(postCommitReadFailed).toBe(true);
+    expect(emulator.raw('Clients').some((row) => row[0] === 'Committed')).toBe(true);
     expect(emulator.raw('_Meta')[2][1]).toBe(1);
   });
 

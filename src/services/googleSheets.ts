@@ -391,6 +391,9 @@ export async function loadSnapshot(
   options: { forWrite?: boolean } = {}
 ): Promise<DataSnapshot | WriteSnapshot> {
   const tabs = DATA_SHEETS;
+  const metaRowsBeforeData = options.forWrite
+    ? await readRange('_Meta!A1:B')
+    : undefined;
   const ranges = tabs.map((tab) => `ranges=${encodeURIComponent(tab)}`).join('&');
   const response = await sheetsRequest<{
     valueRanges?: { values?: unknown[][] }[];
@@ -404,8 +407,9 @@ export async function loadSnapshot(
   const snapshot = parseSnapshotValues(valuesByTab);
 
   if (!options.forWrite) return snapshot;
+  const metaRows = metaRowsBeforeData || [];
 
-  const [spreadsheet, journalRows, metaRows] = await Promise.all([
+  const [spreadsheet, journalRows] = await Promise.all([
     sheetsRequest<{
       sheets?: {
         properties?: {
@@ -416,7 +420,6 @@ export async function loadSnapshot(
       }[];
     }>('?fields=sheets.properties(sheetId,title,gridProperties)'),
     readRange(SHEET_TABS.JOURNAL),
-    readRange('_Meta!A1:B'),
   ]);
   const sheetIds: Record<string, number> = {};
   const dimensions: Record<string, { rowCount: number; columnCount: number }> = {};
@@ -436,7 +439,7 @@ export async function loadSnapshot(
 
   const metaValues: Record<string, string> = {};
   const rowIndexByKey: Record<string, number> = {};
-  metaRows.forEach((row, rowIndex) => {
+  (metaRowsBeforeData || []).forEach((row, rowIndex) => {
     const key = String(row[0] ?? '').trim().toLowerCase();
     if (!key) return;
     metaValues[key] = String(row[1] ?? '');

@@ -460,9 +460,27 @@ function todayPaymentPrefix(): string {
 
 function allocatePaymentReference(snapshot: WriteSnapshot): string {
   const prefix = todayPaymentPrefix();
+  const journalActionColumn = snapshot.journal.columns.action;
+  const journalEntityColumn = snapshot.journal.columns.entite;
+  const journalIdentifierColumn = snapshot.journal.columns.identifiant;
+  const journalReferences = snapshot.journal.rows.flatMap((row) => {
+    if (
+      journalActionColumn === undefined ||
+      journalEntityColumn === undefined ||
+      journalIdentifierColumn === undefined
+    ) {
+      return [];
+    }
+    const action = String(row[journalActionColumn] ?? '').trim().toUpperCase();
+    const entity = String(row[journalEntityColumn] ?? '').trim().toLowerCase();
+    return action === 'AJOUT' && entity === 'paiement'
+      ? [String(row[journalIdentifierColumn] ?? '').trim()]
+      : [];
+  });
   const references = [
     ...snapshot.paiements.map((payment) => payment.reference),
     snapshot.meta.lastPaiementReference,
+    ...journalReferences,
   ];
   const maxSequence = references.reduce((max, reference) => {
     if (!/^\d{10}$/.test(reference) || reference.slice(0, 6) !== prefix) return max;
@@ -637,6 +655,9 @@ export function setPaiementDocument(
     if (!current || current._rowNumber === undefined) throw new StaleDataError();
     if (current.reference !== original.reference) {
       throw new StaleDataError();
+    }
+    if (kind === 'recu' && !current.date_encaissement?.trim()) {
+      throw new TransactionRejectedError('Un reçu ne peut être généré que pour un paiement encaissé.');
     }
     const rowIndex = current._rowNumber;
     if (current[kind]) throw new DocumentAlreadyExistsError(current[kind]!, kind);
