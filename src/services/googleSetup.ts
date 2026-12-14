@@ -238,35 +238,37 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
   // Add headers to each sheet
   const updates = [
     {
-      range: 'Clients!A1:E1',
-      values: [['nom', 'email', 'telephone', 'adresse', 'numero_siret']],
+      range: 'Clients!A1:F1',
+      values: [['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id']],
     },
     {
-      range: 'TypeDePrestation!A1:B1',
-      values: [['nom', 'montant_suggere']],
+      range: 'TypeDePrestation!A1:C1',
+      values: [['nom', 'montant_suggere', 'id']],
     },
     {
-      range: 'Prestation!A1:G1',
-      values: [['date', 'nom_client', 'type_prestation', 'montant', 'paiement_id', 'associatif', 'notes']],
+      range: 'Prestation!A1:H1',
+      values: [['date', 'nom_client', 'type_prestation', 'montant', 'paiement_id', 'associatif', 'notes', 'id']],
     },
     {
-      range: 'Paiement!A1:H1',
-      values: [['reference', 'client', 'total', 'date_encaissement', 'mode_encaissement', 'facture', 'recu', 'notes']],
+      range: 'Paiement!A1:I1',
+      values: [['reference', 'client', 'total', 'date_encaissement', 'mode_encaissement', 'facture', 'recu', 'notes', 'id']],
     },
     {
-      range: 'Depense!A1:D1',
-      values: [['date', 'compte', 'montant', 'description']],
+      range: 'Depense!A1:E1',
+      values: [['date', 'compte', 'montant', 'description', 'id']],
     },
     {
       range: 'Journal!A1:G1',
       values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']],
     },
     {
-      range: '_Meta!A1:B3',
+      range: '_Meta!A1:B5',
       values: [
         ['key', 'value'],
         ['schema_version', String(LATEST_SCHEMA_VERSION)],
         ['environment', 'production'],
+        ['revision', '0'],
+        ['last_paiement_reference', ''],
       ],
     },
   ];
@@ -624,6 +626,124 @@ const MIGRATIONS: Migration[] = [
       if (!hasEnv) {
         await sheetsRequest(`/${spreadsheetId}/values/_Meta!A3:B3?valueInputOption=RAW`, 'PUT', {
           values: [['environment', 'production']],
+        });
+      }
+    },
+  },
+  {
+    version: 6,
+    name: 'add_ids_and_counters',
+    run: async (spreadsheetId: string) => {
+      await ensureMetaSheet(spreadsheetId);
+
+      const columnLetter = (index: number) => {
+        let value = index + 1;
+        let result = '';
+        while (value > 0) {
+          const remainder = (value - 1) % 26;
+          result = String.fromCharCode(65 + remainder) + result;
+          value = Math.floor((value - 1) / 26);
+        }
+        return result;
+      };
+      const updates: { range: string; values: unknown[][] }[] = [];
+      const dataSheets = ['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense'];
+
+      for (const title of dataSheets) {
+        const response = await sheetsRequest(
+          `/${spreadsheetId}/values/${encodeURIComponent(title)}`
+        );
+        const rows: unknown[][] = response.values || [];
+        const headers = (rows[0] || []).map((header) => String(header).trim().toLowerCase());
+        let idColumn = headers.indexOf('id');
+        if (idColumn < 0) {
+          idColumn = headers.length;
+          updates.push({
+            range: `${title}!${columnLetter(idColumn)}1`,
+            values: [['id']],
+          });
+        }
+
+        for (let rowIndex = 1; rowIndex < rows.length; rowIndex++) {
+          const row = rows[rowIndex] || [];
+          const hasData = row.some((value) => value !== undefined && value !== null && value !== '');
+          if (!hasData || String(row[idColumn] ?? '').trim()) continue;
+          updates.push({
+            range: `${title}!${columnLetter(idColumn)}${rowIndex + 1}`,
+            values: [[crypto.randomUUID()]],
+          });
+        }
+      }
+
+      const paiementResponse = await sheetsRequest(
+        `/${spreadsheetId}/values/${encodeURIComponent('Paiement')}`
+      );
+      const paiementRows: unknown[][] = paiementResponse.values || [];
+      const paiementHeaders = (paiementRows[0] || []).map((header) =>
+        String(header).trim().toLowerCase()
+      );
+      const referenceColumn = paiementHeaders.indexOf('reference');
+      const validReferences: string[] = [];
+      if (referenceColumn >= 0) {
+        for (const row of paiementRows.slice(1)) {
+          const reference = String(row[referenceColumn] ?? '').trim();
+          if (/^\d{10}$/.test(reference)) validReferences.push(reference);
+        }
+      }
+
+      const journalResponse = await sheetsRequest(
+        `/${spreadsheetId}/values/${encodeURIComponent('Journal')}`
+      );
+      const journalRows: unknown[][] = journalResponse.values || [];
+      const journalHeaders = (journalRows[0] || []).map((header) =>
+        String(header).trim().toLowerCase()
+      );
+      const entityColumn = journalHeaders.indexOf('entite');
+      const identifierColumn = journalHeaders.indexOf('identifiant');
+      if (entityColumn >= 0 && identifierColumn >= 0) {
+        for (const row of journalRows.slice(1)) {
+          if (String(row[entityColumn] ?? '').trim().toLowerCase() !== 'paiement') continue;
+          const reference = String(row[identifierColumn] ?? '').trim();
+          if (/^\d{10}$/.test(reference)) validReferences.push(reference);
+        }
+      }
+
+      const metaResponse = await sheetsRequest(
+        `/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B')}`
+      );
+      const metaRows: unknown[][] = metaResponse.values || [];
+      const metaRowsByKey = new Map<string, { rowIndex: number; value: string }>();
+      metaRows.forEach((row, rowIndex) => {
+        const key = String(row[0] ?? '').trim().toLowerCase();
+        if (key) metaRowsByKey.set(key, { rowIndex, value: String(row[1] ?? '').trim() });
+      });
+      const missingMeta: unknown[][] = [];
+      for (const [key, value] of [
+        ['revision', '0'],
+        ['last_paiement_reference', validReferences.sort()[validReferences.length - 1] || ''],
+      ]) {
+        const existing = metaRowsByKey.get(key);
+        if (!existing) {
+          missingMeta.push([key, value]);
+        } else if (!existing.value) {
+          updates.push({
+            range: `_Meta!B${existing.rowIndex + 1}`,
+            values: [[value]],
+          });
+        }
+      }
+      if (missingMeta.length) {
+        const nextMetaRow = metaRows.length + 1;
+        updates.push({
+          range: `_Meta!A${nextMetaRow}:B${nextMetaRow + missingMeta.length - 1}`,
+          values: missingMeta,
+        });
+      }
+
+      if (updates.length) {
+        await sheetsRequest(`/${spreadsheetId}/values:batchUpdate`, 'POST', {
+          valueInputOption: 'RAW',
+          data: updates,
         });
       }
     },
