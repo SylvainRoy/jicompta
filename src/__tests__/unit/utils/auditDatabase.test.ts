@@ -84,6 +84,35 @@ function rawAuditSnapshot(): NonNullable<AuditOptions['raw']> {
   };
 }
 
+function setPrimaryPaymentReference(
+  data: AuditData,
+  raw: NonNullable<AuditOptions['raw']>,
+  reference: string
+): void {
+  data.paiements[0].reference = reference;
+  data.prestations[0].paiement_id = reference;
+  raw.sheets.Paiement.rows[0][0] = reference;
+  raw.sheets.Prestation.rows[0][4] = reference;
+}
+
+function setPaymentReferenceCounter(
+  raw: NonNullable<AuditOptions['raw']>,
+  reference: string
+): void {
+  raw.meta.lastPaiementReference = reference;
+  raw.metaSheet.rows[2][1] = reference;
+}
+
+function getCheckIssues(
+  data: AuditData,
+  raw: NonNullable<AuditOptions['raw']>,
+  checkId: string
+) {
+  return auditDatabaseReport(data, { raw }).categories
+    .flatMap((category) => category.checks)
+    .find((check) => check.id === checkId)?.issues ?? [];
+}
+
 describe('auditDatabase', () => {
   it('returns no issue for a consistent database', () => {
     expect(auditDatabase(baseData())).toEqual([]);
@@ -780,6 +809,44 @@ describe('auditDatabase', () => {
         (item) => item.message.includes('référence invalide')
       );
       expect(issue?.severity).toBe('erreur');
+    });
+
+    it('accepts a legacy reference when its prestation is linked consistently', () => {
+      const data = baseData();
+      const raw = rawAuditSnapshot();
+      setPrimaryPaymentReference(data, raw, '260212020');
+
+      expect(getCheckIssues(data, raw, 'raw_payment_reference')).toEqual([]);
+    });
+
+    it.each(['26021202000', 'ABC'])('rejects invalid payment reference %s', (reference) => {
+      const data = baseData();
+      const raw = rawAuditSnapshot();
+      setPrimaryPaymentReference(data, raw, reference);
+
+      const issues = getCheckIssues(data, raw, 'raw_payment_reference');
+      expect(issues).toHaveLength(1);
+      expect(issues[0].severity).toBe('erreur');
+    });
+
+    it('ignores a legacy reference when checking the current payment counter', () => {
+      const data = baseData();
+      const raw = rawAuditSnapshot();
+      setPrimaryPaymentReference(data, raw, '260212020');
+      setPaymentReferenceCounter(raw, '2602120001');
+
+      expect(getCheckIssues(data, raw, 'raw_payment_reference_counter')).toEqual([]);
+    });
+
+    it('still rejects a current reference beyond the payment counter', () => {
+      const data = baseData();
+      const raw = rawAuditSnapshot();
+      setPrimaryPaymentReference(data, raw, '2602130001');
+      setPaymentReferenceCounter(raw, '2602120001');
+
+      const issues = getCheckIssues(data, raw, 'raw_payment_reference_counter');
+      expect(issues).toHaveLength(1);
+      expect(issues[0].severity).toBe('erreur');
     });
 
     it('warns on duplicate headers', () => {

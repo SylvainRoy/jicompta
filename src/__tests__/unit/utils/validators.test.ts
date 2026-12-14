@@ -4,6 +4,7 @@ import {
   isValidSIRET,
   isValidPhone,
   isValidAmount,
+  isLegacyPaiementID,
   isValidPaiementID,
   generatePaiementID,
   isRequired,
@@ -161,6 +162,28 @@ describe('isValidPaiementID', () => {
 
   it('rejects non-numeric characters', () => {
     expect(isValidPaiementID('26032a0001')).toBe(false)
+  })
+})
+
+describe('isLegacyPaiementID', () => {
+  it('accepts valid legacy format yymmddnnn', () => {
+    expect(isLegacyPaiementID('250924001')).toBe(true)
+    expect(isLegacyPaiementID('260208019')).toBe(true)
+  })
+
+  it('rejects non-9-digit strings', () => {
+    expect(isLegacyPaiementID('2509240001')).toBe(false)
+    expect(isLegacyPaiementID('25092401')).toBe(false)
+  })
+
+  it('rejects invalid month and day', () => {
+    expect(isLegacyPaiementID('251324001')).toBe(false)
+    expect(isLegacyPaiementID('250900001')).toBe(false)
+  })
+
+  it('rejects non-numeric characters and empty strings', () => {
+    expect(isLegacyPaiementID('25092400a')).toBe(false)
+    expect(isLegacyPaiementID('')).toBe(false)
   })
 })
 
