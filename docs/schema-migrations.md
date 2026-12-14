@@ -53,6 +53,12 @@ When the app loads (`DataContext.refreshAll()` -> `runMigrations()`):
 
 Migration failures stop the refresh: the application does not load a new data snapshot, retains the previous data in memory, and reports the migration error. A spreadsheet whose schema version is newer than the running application is also blocked from loading.
 
+### Restoring Backups
+
+The Settings restore flow previews parsed entity counts and audit error/warning totals before confirmation. It creates a safety copy of the current spreadsheet, then restores business-sheet values, metadata, and one restore journal entry in a single `batchUpdate`. Values are read unformatted and written with their original number/boolean types. The restore increments the current `_Meta.revision`, keeps the current `environment` and `safe_mode`, and retains the greater current/backup payment-reference counter. Existing Journal history is not replaced.
+
+After the batch succeeds, `DataContext.reloadAfterRestore()` clears its per-spreadsheet migration marker and reloads the data. This causes migrations to run when an older-schema backup was restored.
+
 ### Header-Based Column Resolution
 
 The app reads data by column **name** (from the header row), not by column **position**. This means:
@@ -160,6 +166,8 @@ clients.push({
 | 6 | `add_ids_and_counters` | Adds stable `id` columns to all five business sheets, assigns IDs to non-empty rows, and adds `_Meta.revision` and `_Meta.last_paiement_reference`. Seeds the payment-reference counter from valid 10-digit references in `Paiement` and `Journal`. |
 
 Migration 6 is idempotent: it preserves existing IDs and non-empty counter values, fills only missing IDs, and seeds an absent or blank payment counter. New spreadsheets are created with the same IDs, metadata keys, and headers.
+
+The safe-mode audit also runs after the first successful data load for each spreadsheet. It checks raw unformatted cells for text-stored amounts, data beyond header width, missing or duplicate stable IDs, payment reference format/counter mismatches, date order, duplicate or unknown headers, schema version, and repeated payment `AJOUT` journal entries.
 
 ## Key Files
 

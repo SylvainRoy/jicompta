@@ -143,7 +143,9 @@ export class SheetsEmulator {
       const full = grid[r] || []
       const startCol = range.startCol ?? 0
       const endCol = range.endCol ?? full.length - 1
-      slice.push(full.slice(startCol, endCol + 1))
+      const row = full.slice(startCol, endCol + 1)
+      while (row.length && isCellEmpty(row[row.length - 1])) row.pop()
+      slice.push(row)
     }
     // Mimic real API: drop trailing fully-empty rows.
     while (slice.length && isRowEmpty(slice[slice.length - 1])) slice.pop()
@@ -301,7 +303,24 @@ export class SheetsEmulator {
               )
               const grid = sheetTitle ? this.grids[sheetTitle] : undefined
               if (grid) {
-                ;(uc.rows || []).forEach((r: any, i: number) => {
+                const rows = uc.rows || []
+                if (rows.length === 0) {
+                  for (
+                    let rowIndex = uc.range.startRowIndex;
+                    rowIndex < uc.range.endRowIndex && rowIndex < grid.length;
+                    rowIndex++
+                  ) {
+                    const row = grid[rowIndex]
+                    for (
+                      let columnIndex = uc.range.startColumnIndex;
+                      columnIndex < uc.range.endColumnIndex;
+                      columnIndex++
+                    ) {
+                      row[columnIndex] = ''
+                    }
+                  }
+                }
+                rows.forEach((r: any, i: number) => {
                   const rowIndex = uc.range.startRowIndex + i
                   while (grid.length <= rowIndex) grid.push([])
                   ;(r.values || []).forEach((cell: any, j: number) => {

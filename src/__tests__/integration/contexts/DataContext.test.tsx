@@ -245,6 +245,20 @@ describe('DataContext', () => {
       expect(mockSetup.runMigrations).toHaveBeenCalledWith('mock-spreadsheet-id')
     })
 
+    it('reruns migrations and refreshes data after restore', async () => {
+      const { result } = await renderDataHook()
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1))
+      const initialSnapshotLoads = mockSheets.loadSnapshot.mock.calls.length
+
+      await act(async () => {
+        await result.current.reloadAfterRestore()
+      })
+
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(2)
+      expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(initialSnapshotLoads + 1)
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(2))
+    })
+
     it('loads the full database snapshot', async () => {
       await renderDataHook()
       expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(1)
@@ -674,9 +688,55 @@ describe('DataContext', () => {
       expect(result.current.safeMode).toBe(false)
     })
 
-    it('does not run an audit during refreshAll', async () => {
-      await renderDataHook()
-      expect(mockSheets.runDatabaseAudit).not.toHaveBeenCalled()
+    it('runs one safe-mode audit after the first successful load per spreadsheet', async () => {
+      const { result } = await renderDataHook()
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        await result.current.refreshAll()
+      })
+
+      expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs the first-load audit for each newly selected spreadsheet', async () => {
+      const { result, rerender } = renderHook(() => useData(), { wrapper })
+      await waitFor(() => expect(result.current.dataReady).toBe(true))
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1))
+
+      hoisted.configValue.config = {
+        ...hoisted.configValue.config,
+        spreadsheetId: 'another-spreadsheet',
+      }
+      await act(async () => rerender())
+
+      await waitFor(() => expect(result.current.dataReady).toBe(true))
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(2))
+    })
+
+    it('does not audit the prior repository mode while loading a safe-mode-off repository', async () => {
+      mockSheets.runDatabaseAudit
+        .mockResolvedValueOnce(cleanReport)
+        .mockResolvedValue(errorReport)
+      const { result, rerender } = renderHook(() => useData(), { wrapper })
+      await waitFor(() => expect(result.current.dataReady).toBe(true))
+      await waitFor(() => expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1))
+
+      mockSetup.getSafeMode.mockResolvedValue(false)
+      hoisted.configValue.config = {
+        ...hoisted.configValue.config,
+        spreadsheetId: 'safe-mode-off-spreadsheet',
+      }
+      await act(async () => rerender())
+
+      await waitFor(() => {
+        expect(result.current.dataReady).toBe(true)
+        expect(result.current.safeMode).toBe(false)
+      })
+      await act(async () => { await Promise.resolve() })
+
+      expect(mockSheets.runDatabaseAudit).toHaveBeenCalledTimes(1)
+      expect(screen.queryByText(/Contactez immédiatement le support/)).not.toBeInTheDocument()
     })
 
     it('runs the audit after addPrestation', async () => {

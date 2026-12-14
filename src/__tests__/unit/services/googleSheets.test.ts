@@ -29,7 +29,7 @@ function seedAuthAndConfig() {
   localStorage.setItem('jicompta_config', JSON.stringify(mockConfig))
 }
 
-function sheetsValuesResponse(headers: string[], rows: string[][]) {
+function sheetsValuesResponse(headers: string[], rows: unknown[][]) {
   return { values: [headers, ...rows] }
 }
 
@@ -47,12 +47,49 @@ function defaultBatchGetResponse() {
 
 /** Dispatch range reads and batch reads to the correct mock data by sheet tab name */
 function sheetsGetHandlers(overrides?: Record<string, () => ReturnType<typeof HttpResponse.json>>) {
+  const withStableIdsAndNumbers = (
+    tab: string,
+    fixture: { headers: string[]; rows: unknown[][] }
+  ) => {
+    const headers = [...fixture.headers, 'id']
+    const amountFields = new Set(['montant_suggere', 'montant', 'total'])
+    const rows = fixture.rows.map((row, index) => [
+      ...row.map((value, columnIndex) => {
+        const field = fixture.headers[columnIndex]
+        return amountFields.has(field) && typeof value === 'string' ? Number(value) : value
+      }),
+      `${tab.toLowerCase()}-${index + 1}`,
+    ])
+    return { headers, rows }
+  }
+  const fixtures = {
+    Clients: withStableIdsAndNumbers('Clients', mockSheetsRows.clients),
+    TypeDePrestation: withStableIdsAndNumbers('TypeDePrestation', mockSheetsRows.typesPrestations),
+    Prestation: withStableIdsAndNumbers('Prestation', mockSheetsRows.prestations),
+    Paiement: withStableIdsAndNumbers('Paiement', mockSheetsRows.paiements),
+    Depense: withStableIdsAndNumbers('Depense', mockSheetsRows.depenses),
+    Journal: {
+      headers: ['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres'],
+      rows: [],
+    },
+    _Meta: {
+      headers: ['key', 'value'],
+      rows: [
+        ['schema_version', '6'],
+        ['revision', '0'],
+        ['last_paiement_reference', '2603150001'],
+        ['safe_mode', 'true'],
+        ['environment', 'production'],
+      ],
+    },
+  }
   const dataByTab: Record<string, () => Response> = {
-    Clients: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.clients.headers, mockSheetsRows.clients.rows)),
-    TypeDePrestation: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.typesPrestations.headers, mockSheetsRows.typesPrestations.rows)),
-    Prestation: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.prestations.headers, mockSheetsRows.prestations.rows)),
-    Paiement: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.paiements.headers, mockSheetsRows.paiements.rows)),
-    Depense: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.depenses.headers, mockSheetsRows.depenses.rows)),
+    ...Object.fromEntries(
+      Object.entries(fixtures).map(([tab, fixture]) => [
+        tab,
+        () => HttpResponse.json(sheetsValuesResponse(fixture.headers, fixture.rows)),
+      ])
+    ),
     ...overrides,
   }
   const responseForTab = (tab: string) => {
@@ -73,9 +110,20 @@ function sheetsGetHandlers(overrides?: Record<string, () => ReturnType<typeof Ht
       }
       return HttpResponse.json({ valueRanges })
     }),
+    http.get(`${SHEETS_BASE}/:id`, () =>
+      HttpResponse.json({
+        sheets: Object.keys(fixtures).map((title, index) => ({
+          properties: {
+            sheetId: index + 1,
+            title,
+            gridProperties: { rowCount: 100, columnCount: 20 },
+          },
+        })),
+      })
+    ),
     http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
       const path = decodeURIComponent(new URL(request.url).pathname)
-      for (const tab of ['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense']) {
+      for (const tab of Object.keys(fixtures)) {
         if (path.includes(`/values/${tab}`)) return responseForTab(tab)
       }
       return new HttpResponse(null, { status: 404 })
@@ -423,6 +471,8 @@ describe('googleSheets service', () => {
       expect(report.errorCount).toBeGreaterThanOrEqual(0)
       expect(report.totalChecks).toBeGreaterThan(0)
       expect(Array.isArray(report.issues)).toBe(true)
+      expect(report.categories.flatMap((category) => category.checks).map((check) => check.id))
+        .toContain('raw_schema_version')
     })
 
     it('throws when one sheet cannot be read', async () => {
@@ -453,16 +503,16 @@ describe('googleSheets service', () => {
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
-                mockSheetsRows.paiements.headers,
+                [...mockSheetsRows.paiements.headers, 'id'],
                 [
                   [
-                    '2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement',
+                    '2603050001', 'Martin & Co', 1200, '2026-03-10', 'virement',
                     'https://drive.google.com/file/d/facture-id-01/view',
                     'https://drive.google.com/file/d/recu-id-00001/view',
-                    '',
+                    '', 'payment-a',
                   ],
                   // No links on this paiement → nothing to check
-                  ['2603150001', 'Dupont SARL', '500', '', '', ' ', '', ''],
+                  ['2603150001', 'Dupont SARL', 500, '', '', ' ', '', '', 'payment-b'],
                 ]
               )
             ),
@@ -501,11 +551,11 @@ describe('googleSheets service', () => {
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
-                mockSheetsRows.paiements.headers,
+                [...mockSheetsRows.paiements.headers, 'id'],
                 [
                   // Both paiements link the SAME file (deduped request)
-                  ['2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
-                  ['2603150001', 'Dupont SARL', '500', '', '', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                  ['2603050001', 'Martin & Co', 1200, '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', '', 'payment-a'],
+                  ['2603150001', 'Dupont SARL', 500, '', '', 'https://drive.google.com/file/d/facture-id-01/view', '', '', 'payment-b'],
                 ]
               )
             ),
@@ -539,9 +589,9 @@ describe('googleSheets service', () => {
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
-                mockSheetsRows.paiements.headers,
+                [...mockSheetsRows.paiements.headers, 'id'],
                 [
-                  ['2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                  ['2603050001', 'Martin & Co', 1200, '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', '', 'payment-a'],
                 ]
               )
             ),
@@ -588,9 +638,9 @@ describe('googleSheets service', () => {
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
-                mockSheetsRows.paiements.headers,
+                [...mockSheetsRows.paiements.headers, 'id'],
                 [
-                  ['2603050001', 'Martin & Co', '1200', '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', ''],
+                  ['2603050001', 'Martin & Co', 1200, '2026-03-10', 'virement', 'https://drive.google.com/file/d/facture-id-01/view', '', '', 'payment-a'],
                 ]
               )
             ),

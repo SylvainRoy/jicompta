@@ -71,6 +71,7 @@ interface DataContextValue extends DataState {
   safeMode: boolean;
   setSafeMode: (enabled: boolean) => Promise<void>;
   auditAfterChange: () => void;
+  reloadAfterRestore: () => Promise<void>;
 
   // Global
   refreshAll: () => Promise<void>;
@@ -92,6 +93,7 @@ export function DataProvider({ children }: DataProviderProps) {
   } = useNotification();
   const migrationsRunFor = useRef<string | null>(null);
   const loadedForKeyRef = useRef<string | null>(null);
+  const safeModeLoadedForRef = useRef<string | null>(null);
   const dataReadyRef = useRef(false);
   const dataKey = `${user?.email || ''}|${config?.spreadsheetId || ''}`;
   const [safeMode, setSafeModeState] = useState<boolean>(true);
@@ -99,6 +101,7 @@ export function DataProvider({ children }: DataProviderProps) {
   const [safeModeAlert, setSafeModeAlert] = useState<AuditReport | null>(null);
   const auditInFlightRef = useRef<boolean>(false);
   const auditPendingRef = useRef<boolean>(false);
+  const auditedOnLoadForRef = useRef(new Set<string>());
 
   const [state, setState] = useState<DataState>({
     clients: [],
@@ -181,6 +184,7 @@ export function DataProvider({ children }: DataProviderProps) {
       if (generation !== refreshGeneration.current) return;
 
       loadedForKeyRef.current = dataKey;
+      safeModeLoadedForRef.current = config?.spreadsheetId || null;
       if (config?.spreadsheetId) {
         setSafeModeState(safeModeValue);
         safeModeRef.current = safeModeValue;
@@ -223,6 +227,7 @@ export function DataProvider({ children }: DataProviderProps) {
       await setupService.setSafeMode(config.spreadsheetId, enabled);
       setSafeModeState(enabled);
       safeModeRef.current = enabled;
+      safeModeLoadedForRef.current = config.spreadsheetId;
       notifySuccess(enabled ? 'Mode sécurisé activé' : 'Mode sécurisé désactivé');
     } catch (error) {
       notifyError('Impossible de modifier le mode sécurisé');
@@ -261,6 +266,26 @@ export function DataProvider({ children }: DataProviderProps) {
       }
     })();
   }, [notifyError]);
+
+  const reloadAfterRestore = useCallback(async () => {
+    migrationsRunFor.current = null;
+    await refreshAll();
+    auditAfterChange();
+  }, [auditAfterChange, refreshAll]);
+
+  useEffect(() => {
+    const spreadsheetId = config?.spreadsheetId;
+    if (
+      !state.dataReady ||
+      !spreadsheetId ||
+      loadedForKeyRef.current !== dataKey ||
+      safeModeLoadedForRef.current !== spreadsheetId ||
+      !safeMode
+    ) return;
+    if (auditedOnLoadForRef.current.has(spreadsheetId)) return;
+    auditedOnLoadForRef.current.add(spreadsheetId);
+    auditAfterChange();
+  }, [auditAfterChange, config?.spreadsheetId, dataKey, safeMode, state.dataReady]);
 
   const applyTransactionSnapshot = useCallback((snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => {
     refreshGeneration.current += 1;
@@ -637,6 +662,7 @@ export function DataProvider({ children }: DataProviderProps) {
     safeMode,
     setSafeMode,
     auditAfterChange,
+    reloadAfterRestore,
     refreshAll,
   };
 
