@@ -196,6 +196,14 @@ async function renderDataHook() {
 describe('DataContext', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    hoisted.authValue.user = {
+      ...hoisted.authValue.user,
+      email: 'test@example.com',
+    }
+    hoisted.configValue.config = {
+      ...hoisted.configValue.config,
+      spreadsheetId: 'mock-spreadsheet-id',
+    }
     setupDefaultMocks()
   })
 
@@ -255,6 +263,34 @@ describe('DataContext', () => {
         )
       })
       expect(mockSheets.addClient).not.toHaveBeenCalled()
+    })
+
+    it('clears data when the account and spreadsheet change before a failed load', async () => {
+      const { result, rerender } = await renderDataHook()
+      expect(result.current.clients).toHaveLength(3)
+
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Account B load failed'))
+      hoisted.authValue.user = {
+        ...hoisted.authValue.user,
+        email: 'account-b@example.com',
+      }
+      hoisted.configValue.config = {
+        ...hoisted.configValue.config,
+        spreadsheetId: 'account-b-spreadsheet',
+      }
+
+      await act(async () => {
+        rerender()
+      })
+      await waitFor(() => expect(result.current.error).toBe('Account B load failed'))
+
+      expect(result.current.clients).toEqual([])
+      expect(result.current.typesPrestations).toEqual([])
+      expect(result.current.prestations).toEqual([])
+      expect(result.current.paiements).toEqual([])
+      expect(result.current.depenses).toEqual([])
+      expect(result.current.dataReady).toBe(false)
+      expect(mockNotifyError).toHaveBeenCalledWith('Account B load failed')
     })
 
     it('applies only the latest-started refresh when responses arrive out of order', async () => {

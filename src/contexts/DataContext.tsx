@@ -81,11 +81,13 @@ interface DataProviderProps {
 }
 
 export function DataProvider({ children }: DataProviderProps) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { isConfigured, config } = useConfig();
   const { error: notifyError, success: notifySuccess } = useNotification();
   const migrationsRunFor = useRef<string | null>(null);
+  const loadedForKeyRef = useRef<string | null>(null);
   const dataReadyRef = useRef(false);
+  const dataKey = `${user?.email || ''}|${config?.spreadsheetId || ''}`;
   const [safeMode, setSafeModeState] = useState<boolean>(true);
   const safeModeRef = useRef<boolean>(true);
   const [safeModeAlert, setSafeModeAlert] = useState<AuditReport | null>(null);
@@ -126,8 +128,22 @@ export function DataProvider({ children }: DataProviderProps) {
   // Declare refreshAll first (hoisted for use in useEffect)
   const refreshAll = useCallback(async () => {
     const generation = ++refreshGeneration.current;
+    const dataKeyChanged = loadedForKeyRef.current !== dataKey;
     dataReadyRef.current = false;
-    setState((prev) => ({ ...prev, isLoading: true, dataReady: false }));
+    setState((prev) => ({
+      ...prev,
+      ...(dataKeyChanged
+        ? {
+            clients: [],
+            typesPrestations: [],
+            prestations: [],
+            paiements: [],
+            depenses: [],
+          }
+        : {}),
+      isLoading: true,
+      dataReady: false,
+    }));
 
     try {
       // Verify environment access & run migrations before first data load
@@ -157,6 +173,7 @@ export function DataProvider({ children }: DataProviderProps) {
 
       if (generation !== refreshGeneration.current) return;
 
+      loadedForKeyRef.current = dataKey;
       if (config?.spreadsheetId) {
         setSafeModeState(safeModeValue);
         safeModeRef.current = safeModeValue;
@@ -187,7 +204,7 @@ export function DataProvider({ children }: DataProviderProps) {
       notifyError(message);
       throw error instanceof Error ? error : new Error(message);
     }
-  }, [notifyError, runMigrationsIfNeeded, config]);
+  }, [notifyError, runMigrationsIfNeeded, config, dataKey]);
 
   // ==================== MODE SECURISE ====================
 
