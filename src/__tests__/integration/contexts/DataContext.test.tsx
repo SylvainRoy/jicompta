@@ -293,6 +293,19 @@ describe('DataContext', () => {
       expect(mockNotifyError).toHaveBeenCalledWith('Account B load failed')
     })
 
+    it('reruns migrations after a refresh fails', async () => {
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Missing column'))
+      const { result } = await renderDataHook()
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await result.current.refreshAll()
+      })
+
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(2)
+      expect(result.current.dataReady).toBe(true)
+    })
+
     it('applies only the latest-started refresh when responses arrive out of order', async () => {
       let resolveInitial: (snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => void = () => {}
       let resolveLatest: (snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => void = () => {}

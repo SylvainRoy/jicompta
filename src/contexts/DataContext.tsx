@@ -193,6 +193,7 @@ export function DataProvider({ children }: DataProviderProps) {
       }));
     } catch (error) {
       if (generation !== refreshGeneration.current) return;
+      migrationsRunFor.current = null;
       const message = error instanceof Error ? error.message : 'Failed to load data';
       dataReadyRef.current = false;
       setState((prev) => ({
