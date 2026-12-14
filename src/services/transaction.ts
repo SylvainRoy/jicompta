@@ -1,7 +1,7 @@
 import type { Client, Depense, Paiement, Prestation, TypePrestation } from '@/types';
 import { toCents } from '@/utils/money';
 import { auditDatabaseReport } from '@/utils/auditDatabase';
-import { LATEST_SCHEMA_VERSION } from './googleSetup';
+import { getConfigValue, LATEST_SCHEMA_VERSION } from './googleSetup';
 import {
   loadSnapshot,
   sheetsRequest,
@@ -474,6 +474,7 @@ export async function runTransaction<T>(
   opts: { safeMode: boolean }
 ): Promise<{ snapshot: WriteSnapshot; result: T }> {
   return withWriteLock(async () => {
+    const transactionSpreadsheetId = getConfigValue('spreadsheetId');
     for (let attempt = 0; attempt < 3; attempt++) {
       const snapshot = await loadSnapshot({ forWrite: true });
       if (snapshot.meta.schemaVersion > LATEST_SCHEMA_VERSION) {
@@ -517,6 +518,9 @@ export async function runTransaction<T>(
       const nextRevision = snapshot.meta.revision + 1;
       const txId = crypto.randomUUID();
       const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision, txId);
+      if (getConfigValue('spreadsheetId') !== transactionSpreadsheetId) {
+        throw new TransactionRejectedError('Le dépôt a changé pendant la modification. Réessayez.');
+      }
       try {
         await sheetsRequest(':batchUpdate', 'POST', { requests });
       } catch (error) {
