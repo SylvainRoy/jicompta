@@ -99,6 +99,18 @@ export function isValidPaiementID(id: string): boolean {
 }
 
 /**
+ * Legacy payment ID format (yymmddnnn), kept for references printed on old documents
+ */
+export function isLegacyPaiementID(id: string): boolean {
+  if (!/^\d{9}$/.test(id)) return false;
+
+  const mm = parseInt(id.substring(2, 4), 10);
+  const dd = parseInt(id.substring(4, 6), 10);
+
+  return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31;
+}
+
+/**
  * Generate payment ID (yymmddnnnn)
  * @param existingIds - Array of existing payment IDs for the same date
  * @param date - Date in ISO format (YYYY-MM-DD), defaults to today

@@ -9,7 +9,7 @@ import type { FileLinkResult, RepositoryFile } from '@/services/googleDocs';
 import { extractDriveFileId } from '@/utils/drive';
 import { MON_COMPTE, MODES_ENCAISSEMENT, REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import { isValidISODate, getTodayISO, formatDateForDisplay } from '@/utils/dateFormatter';
-import { isValidEmail, isValidPaiementID, isValidSIRET } from '@/utils/validators';
+import { isValidEmail, isLegacyPaiementID, isValidPaiementID, isValidSIRET } from '@/utils/validators';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { amountsEqual, sumAmounts, toCents } from '@/utils/money';
 
@@ -555,7 +555,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       'raw_payment_reference',
       CATEGORIES.FORMATS,
       'Les références de paiement respectent leur format',
-      'Contrôle sur les données lues par l\'application. Chaque `Paiement.reference` doit contenir exactement 10 chiffres, avec un mois de 01 à 12 et un jour de 01 à 31. Le contrôle ne valide pas le jour réel du mois ; une référence invalide est une erreur.'
+      'Contrôle sur les données lues par l\'application. Chaque `Paiement.reference` doit être au format actuel `yymmddnnnn` (10 chiffres) ou à l\'ancien format `yymmddnnn` (9 chiffres, conservé pour les références déjà imprimées sur les factures et reçus). Dans les deux cas, le mois doit être compris entre 01 et 12 et le jour entre 01 et 31 ; le jour réel du mois n\'est pas vérifié. Les deux formats ne peuvent pas se confondre (longueurs différentes) et seul le format actuel est généré. Une référence qui ne respecte aucun des deux formats est une erreur.'
     );
     const chkRawDuplicateHeaders = createCheck(
       'raw_duplicate_headers',
@@ -591,7 +591,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       'raw_payment_reference_counter',
       CATEGORIES.FORMATS,
       'Le compteur de références couvre les paiements existants',
-      'Contrôle sur les données lues par l\'application. Pour chaque `Paiement.reference` valide (10 chiffres, mois 01–12, jour 01–31), le texte est comparé avec `_Meta.last_paiement_reference` par comparaison de texte (équivalente à l\'ordre numérique pour des références de 10 chiffres). Une référence supérieure au compteur stocké est une erreur.'
+      'Contrôle sur les données lues par l\'application. Pour chaque `Paiement.reference` au format actuel (10 chiffres, mois 01–12, jour 01–31), le texte est comparé avec `_Meta.last_paiement_reference` par comparaison de texte (équivalente à l\'ordre numérique pour des références de 10 chiffres). Les références à l\'ancien format (9 chiffres) sont ignorées : elles ne sont plus générées et n\'entrent pas dans le calcul des nouvelles références. Une référence supérieure au compteur stocké est une erreur.'
     );
 
     const isNonEmpty = (value: unknown) =>
@@ -698,7 +698,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     });
 
     data.paiements.forEach((payment) => {
-      if (!isValidPaiementID(payment.reference)) {
+      if (!isValidPaiementID(payment.reference) && !isLegacyPaiementID(payment.reference)) {
         addIssue(
           chkRawPaymentReference,
           erreur(CATEGORIES.FORMATS, `Paiement: référence invalide "${payment.reference}"`)
