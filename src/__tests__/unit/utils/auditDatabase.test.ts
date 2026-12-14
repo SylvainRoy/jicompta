@@ -862,13 +862,13 @@ describe('generateAuditHTML', () => {
     const failingCheck = checks.find((check) => check.id === 'ref_type')!
     const passingCheck = checks.find((check) => check.id === 'fmt_client')!
     const html = generateAuditHTML(failingReport)
-    const descriptionIndex = html.indexOf(failingCheck.description)
+    const descriptionIndex = html.indexOf(failingCheck.description.replaceAll("'", '&#039;'))
     const issueIndex = html.indexOf('Inconnu')
 
     expect(failingCheck.status).toBe('erreur')
     expect(descriptionIndex).toBeGreaterThanOrEqual(0)
     expect(issueIndex).toBeGreaterThan(descriptionIndex)
-    expect(html).not.toContain(passingCheck.description)
+    expect(html).not.toContain(passingCheck.description.replaceAll("'", '&#039;'))
   })
 
   it('escapes check descriptions before adding them to the HTML report', () => {
