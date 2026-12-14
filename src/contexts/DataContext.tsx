@@ -10,6 +10,7 @@ import * as docsService from '@/services/googleDocs';
 import * as setupService from '@/services/googleSetup';
 import { generatePaiementID, isNameTaken } from '@/utils/validators';
 import { MON_COMPTE } from '@/constants';
+import { sumAmounts } from '@/utils/money';
 import { useAuth } from './AuthContext';
 import { useConfig } from './ConfigContext';
 import { useNotification } from './NotificationContext';
@@ -24,6 +25,7 @@ interface DataState {
   depenses: Depense[];
   isLoading: boolean;
   error: string | null;
+  dataReady: boolean;
 }
 
 interface DataContextValue extends DataState {
@@ -79,10 +81,13 @@ interface DataProviderProps {
 }
 
 export function DataProvider({ children }: DataProviderProps) {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { isConfigured, config } = useConfig();
   const { error: notifyError, success: notifySuccess } = useNotification();
   const migrationsRunFor = useRef<string | null>(null);
+  const loadedForKeyRef = useRef<string | null>(null);
+  const dataReadyRef = useRef(false);
+  const dataKey = `${user?.email || ''}|${config?.spreadsheetId || ''}`;
   const [safeMode, setSafeModeState] = useState<boolean>(true);
   const safeModeRef = useRef<boolean>(true);
   const [safeModeAlert, setSafeModeAlert] = useState<AuditReport | null>(null);
@@ -97,7 +102,16 @@ export function DataProvider({ children }: DataProviderProps) {
     depenses: [],
     isLoading: false,
     error: null,
+    dataReady: false,
   });
+
+  const refreshGeneration = useRef(0);
+
+  const assertDataReady = useCallback(() => {
+    if (!dataReadyRef.current) {
+      throw new Error('Les données ne sont pas complètement chargées. Rafraîchissez avant de modifier.');
+    }
+  }, []);
 
   // Run migrations if needed (once per spreadsheet)
   const runMigrationsIfNeeded = useCallback(async () => {
@@ -105,74 +119,101 @@ export function DataProvider({ children }: DataProviderProps) {
       return;
     }
 
-    try {
-      console.log('Running database migrations...');
-      await setupService.runMigrations(config.spreadsheetId);
-      migrationsRunFor.current = config.spreadsheetId;
-      console.log('Migrations completed');
-    } catch (error) {
-      console.error('Migration error:', error);
-      // Don't throw - allow app to continue even if migrations fail
-      // The error will be caught when trying to access the sheet
-    }
+    console.log('Running database migrations...');
+    await setupService.runMigrations(config.spreadsheetId);
+    migrationsRunFor.current = config.spreadsheetId;
+    console.log('Migrations completed');
   }, [config]);
 
   // Declare refreshAll first (hoisted for use in useEffect)
   const refreshAll = useCallback(async () => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
+    const generation = ++refreshGeneration.current;
+    const dataKeyChanged = loadedForKeyRef.current !== dataKey;
+    const canKeepDataReady = !dataKeyChanged && dataReadyRef.current;
+    if (!canKeepDataReady) dataReadyRef.current = false;
+    setState((prev) => ({
+      ...prev,
+      ...(dataKeyChanged
+        ? {
+            clients: [],
+            typesPrestations: [],
+            prestations: [],
+            paiements: [],
+            depenses: [],
+          }
+        : {}),
+      isLoading: true,
+      dataReady: canKeepDataReady,
+    }));
 
     try {
       // Verify environment access & run migrations before first data load
       if (config?.spreadsheetId) {
         await setupService.verifyEnvironmentAccess(config.spreadsheetId);
       }
-      await runMigrationsIfNeeded();
-
-      const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes, safeModeValue] = await Promise.all([
-        sheetsService.getClients(),
-        sheetsService.getTypesPrestations(),
-        sheetsService.getPrestations(),
-        sheetsService.getPaiements(),
-        sheetsService.getDepenses(),
+      try {
+        await runMigrationsIfNeeded();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`Mise à jour de la base impossible : ${message}`);
+      }
+      const schemaVersion = config?.spreadsheetId
+        ? await setupService.getSchemaVersion(config.spreadsheetId)
+        : setupService.LATEST_SCHEMA_VERSION;
+      if (schemaVersion > setupService.LATEST_SCHEMA_VERSION) {
+        throw new Error(
+          "La base a été mise à jour par une version plus récente de JiCompta. Rechargez la page pour mettre à jour l'application."
+        );
+      }
+      const [snapshot, safeModeValue] = await Promise.all([
+        sheetsService.loadSnapshot(),
         config?.spreadsheetId
           ? setupService.getSafeMode(config.spreadsheetId)
           : Promise.resolve(safeModeRef.current),
       ]);
 
+      if (generation !== refreshGeneration.current) return;
+
+      loadedForKeyRef.current = dataKey;
       if (config?.spreadsheetId) {
         setSafeModeState(safeModeValue);
         safeModeRef.current = safeModeValue;
       }
 
-      setState({
-        clients: clientsRes.data,
-        typesPrestations: typesRes.data,
-        prestations: prestationsRes.data,
-        paiements: paiementsRes.data,
-        depenses: depensesRes.data,
+      dataReadyRef.current = true;
+      setState((prev) => ({
+        ...prev,
+        clients: snapshot.clients,
+        typesPrestations: snapshot.typesPrestations,
+        prestations: snapshot.prestations,
+        paiements: snapshot.paiements,
+        depenses: snapshot.depenses,
         isLoading: false,
         error: null,
-      });
+        dataReady: true,
+      }));
     } catch (error) {
+      if (generation !== refreshGeneration.current) return;
+      migrationsRunFor.current = null;
       const message = error instanceof Error ? error.message : 'Failed to load data';
-      setState({
-        clients: [],
-        typesPrestations: [],
-        prestations: [],
-        paiements: [],
-        depenses: [],
+      dataReadyRef.current = false;
+      setState((prev) => ({
+        ...prev,
         isLoading: false,
         error: message,
-      });
+        dataReady: false,
+      }));
       notifyError(message);
+      throw error instanceof Error ? error : new Error(message);
     }
-  }, [notifyError, runMigrationsIfNeeded, config]);
+  }, [notifyError, runMigrationsIfNeeded, config, dataKey]);
 
   // ==================== MODE SECURISE ====================
 
   const setSafeMode = useCallback(async (enabled: boolean) => {
-    if (!config?.spreadsheetId) return;
     try {
+      assertDataReady();
+      if (!config?.spreadsheetId) return;
       await setupService.setSafeMode(config.spreadsheetId, enabled);
       setSafeModeState(enabled);
       safeModeRef.current = enabled;
@@ -181,11 +222,12 @@ export function DataProvider({ children }: DataProviderProps) {
       notifyError('Impossible de modifier le mode sécurisé');
       throw error;
     }
-  }, [config, notifyError, notifySuccess]);
+  }, [assertDataReady, config, notifyError, notifySuccess]);
 
   // Runs the database audit on fresh sheet data after a mutation, when safe
   // mode is enabled. Coalesced: concurrent calls trigger at most one extra run.
   const auditAfterChange = useCallback(() => {
+    if (!dataReadyRef.current) return;
     if (!safeModeRef.current) return;
     if (auditInFlightRef.current) {
       auditPendingRef.current = true;
@@ -218,7 +260,7 @@ export function DataProvider({ children }: DataProviderProps) {
   useEffect(() => {
     if (isAuthenticated && isConfigured) {
       console.log('🔄 DataContext: Chargement des données (auth + config OK)');
-      refreshAll();
+      void refreshAll().catch(() => {});
     }
   }, [isAuthenticated, isConfigured, refreshAll]);
 
@@ -227,7 +269,7 @@ export function DataProvider({ children }: DataProviderProps) {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible' && isAuthenticated && isConfigured) {
         console.log('👁️ DataContext: App became visible, refreshing data');
-        refreshAll();
+        void refreshAll().catch(() => {});
       }
     };
 
@@ -237,29 +279,11 @@ export function DataProvider({ children }: DataProviderProps) {
 
   // ==================== CLIENTS ====================
 
-  const refreshClients = useCallback(async () => {
-    try {
-      setState((prev) => ({ ...prev, isLoading: true, error: null }));
-      const response = await sheetsService.getClients();
-
-      if (response.error) {
-        throw new Error(response.error);
-      }
-
-      setState((prev) => ({
-        ...prev,
-        clients: response.data,
-        isLoading: false,
-      }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to load clients';
-      setState((prev) => ({ ...prev, error: message, isLoading: false }));
-      notifyError(message);
-    }
-  }, [notifyError]);
+  const refreshClients = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addClient = useCallback(async (client: Client) => {
     try {
+      assertDataReady();
       if (isNameTaken(client.nom, [MON_COMPTE])) {
         throw new Error('Ce nom est réservé.');
       }
@@ -276,10 +300,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.clients, refreshClients, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.clients, refreshClients, notifyError, notifySuccess, auditAfterChange]);
 
   const updateClient = useCallback(async (index: number, client: Client) => {
     try {
+      assertDataReady();
       const existing = state.clients[index];
       const actualRowNumber = existing?._rowNumber;
       if (actualRowNumber === undefined) {
@@ -309,10 +334,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.clients, refreshClients, refreshAll, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.clients, refreshClients, refreshAll, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteClient = useCallback(async (index: number) => {
     try {
+      assertDataReady();
       // Check if client has related prestations, paiements, or depenses (has account)
       const client = state.clients[index];
       const hasPrestations = state.prestations.some(p => p.nom_client === client.nom);
@@ -343,7 +369,7 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.clients, state.prestations, state.paiements, state.depenses, refreshClients, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.clients, state.prestations, state.paiements, state.depenses, refreshClients, notifyError, notifySuccess, auditAfterChange]);
 
   const getClientByName = useCallback((name: string) => {
     return state.clients.find(c => c.nom === name);
@@ -351,29 +377,11 @@ export function DataProvider({ children }: DataProviderProps) {
 
   // ==================== TYPES PRESTATIONS ====================
 
-  const refreshTypesPrestations = useCallback(async () => {
-    try {
-      setState((prev) => ({ ...prev, isLoading: true, error: null }));
-      const response = await sheetsService.getTypesPrestations();
-
-      if (response.error) {
-        throw new Error(response.error);
-      }
-
-      setState((prev) => ({
-        ...prev,
-        typesPrestations: response.data,
-        isLoading: false,
-      }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to load types';
-      setState((prev) => ({ ...prev, error: message, isLoading: false }));
-      notifyError(message);
-    }
-  }, [notifyError]);
+  const refreshTypesPrestations = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addTypePrestation = useCallback(async (type: TypePrestation) => {
     try {
+      assertDataReady();
       if (isNameTaken(type.nom, state.typesPrestations.map((t) => t.nom))) {
         throw new Error('Un type de prestation portant ce nom existe déjà.');
       }
@@ -387,10 +395,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const updateTypePrestation = useCallback(async (index: number, type: TypePrestation) => {
     try {
+      assertDataReady();
       const existing = state.typesPrestations[index];
       const actualRowNumber = existing?._rowNumber;
       if (actualRowNumber === undefined) {
@@ -417,10 +426,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.typesPrestations, refreshTypesPrestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.typesPrestations, refreshTypesPrestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteTypePrestation = useCallback(async (index: number) => {
     try {
+      assertDataReady();
       const type = state.typesPrestations[index];
       const hasPrestations = state.prestations.some(p => p.type_prestation === type.nom);
 
@@ -443,33 +453,15 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.typesPrestations, state.prestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.typesPrestations, state.prestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== PRESTATIONS ====================
 
-  const refreshPrestations = useCallback(async () => {
-    try {
-      setState((prev) => ({ ...prev, isLoading: true, error: null }));
-      const response = await sheetsService.getPrestations();
-
-      if (response.error) {
-        throw new Error(response.error);
-      }
-
-      setState((prev) => ({
-        ...prev,
-        prestations: response.data,
-        isLoading: false,
-      }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to load prestations';
-      setState((prev) => ({ ...prev, error: message, isLoading: false }));
-      notifyError(message);
-    }
-  }, [notifyError]);
+  const refreshPrestations = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addPrestation = useCallback(async (prestation: Prestation) => {
     try {
+      assertDataReady();
       await sheetsService.addPrestation(prestation);
       await refreshPrestations();
       notifySuccess('Prestation ajoutée avec succès');
@@ -480,10 +472,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const updatePrestation = useCallback(async (index: number, prestation: Prestation) => {
     try {
+      assertDataReady();
       console.log('📝 DataContext.updatePrestation called:', { index, prestation });
       if (index < 0 || index >= state.prestations.length) {
         throw new Error(`Invalid prestation index: ${index} (total: ${state.prestations.length})`);
@@ -506,10 +499,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   const deletePrestation = useCallback(async (index: number) => {
     try {
+      assertDataReady();
       if (index < 0 || index >= state.prestations.length) {
         throw new Error(`Invalid prestation index: ${index} (total: ${state.prestations.length})`);
       }
@@ -531,33 +525,15 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== PAIEMENTS ====================
 
-  const refreshPaiements = useCallback(async () => {
-    try {
-      setState((prev) => ({ ...prev, isLoading: true, error: null }));
-      const response = await sheetsService.getPaiements();
-
-      if (response.error) {
-        throw new Error(response.error);
-      }
-
-      setState((prev) => ({
-        ...prev,
-        paiements: response.data,
-        isLoading: false,
-      }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to load paiements';
-      setState((prev) => ({ ...prev, error: message, isLoading: false }));
-      notifyError(message);
-    }
-  }, [notifyError]);
+  const refreshPaiements = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addPaiement = useCallback(async (paiement: Paiement, prestationRowNumbers: number[]) => {
     try {
+      assertDataReady();
       // Resolve and validate all prestations before any write
       const resolved = prestationRowNumbers.map((rowNumber) => {
         const prestation = state.prestations.find((p) => p._rowNumber === rowNumber);
@@ -594,7 +570,7 @@ export function DataProvider({ children }: DataProviderProps) {
       }
 
       // Refresh all data
-      await Promise.all([refreshPaiements(), refreshPrestations()]);
+      await refreshAll();
       notifySuccess('Paiement créé avec succès');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to add paiement';
@@ -603,10 +579,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.paiements, state.prestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
 
   const updatePaiement = useCallback(async (index: number, paiement: Paiement) => {
     try {
+      assertDataReady();
       const actualRowNumber = state.paiements[index]?._rowNumber;
       if (actualRowNumber === undefined) {
         throw new Error('Paiement missing _rowNumber metadata');
@@ -621,10 +598,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.paiements, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.paiements, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
 
   const deletePaiement = useCallback(async (index: number) => {
     try {
+      assertDataReady();
       const targetPaiement = state.paiements[index];
       if (!targetPaiement) {
         throw new Error('Paiement not found');
@@ -645,7 +623,7 @@ export function DataProvider({ children }: DataProviderProps) {
       }
 
       await sheetsService.deletePaiement(actualRowNumber);
-      await Promise.all([refreshPaiements(), refreshPrestations()]);
+      await refreshAll();
       notifySuccess('Paiement supprimé avec succès');
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to delete paiement';
@@ -654,10 +632,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.paiements, state.prestations, refreshPaiements, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.paiements, state.prestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
 
   const generateFactureForPaiement = useCallback(async (index: number): Promise<string> => {
     try {
+      assertDataReady();
       const paiement = state.paiements[index];
       if (!paiement) {
         throw new Error('Paiement not found');
@@ -698,10 +677,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
 
   const generateRecuForPaiement = useCallback(async (index: number): Promise<string> => {
     try {
+      assertDataReady();
       const paiement = state.paiements[index];
       if (!paiement) {
         throw new Error('Paiement not found');
@@ -746,33 +726,15 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== DEPENSES ====================
 
-  const refreshDepenses = useCallback(async () => {
-    try {
-      setState((prev) => ({ ...prev, isLoading: true, error: null }));
-      const response = await sheetsService.getDepenses();
-
-      if (response.error) {
-        throw new Error(response.error);
-      }
-
-      setState((prev) => ({
-        ...prev,
-        depenses: response.data,
-        isLoading: false,
-      }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to load depenses';
-      setState((prev) => ({ ...prev, error: message, isLoading: false }));
-      notifyError(message);
-    }
-  }, [notifyError]);
+  const refreshDepenses = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addDepense = useCallback(async (depense: Depense) => {
     try {
+      assertDataReady();
       await sheetsService.addDepense(depense);
       await refreshDepenses();
       notifySuccess('Dépense ajoutée avec succès');
@@ -783,10 +745,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
 
   const updateDepense = useCallback(async (index: number, depense: Depense) => {
     try {
+      assertDataReady();
       const actualRowNumber = state.depenses[index]?._rowNumber;
       if (actualRowNumber === undefined) {
         throw new Error('Depense missing _rowNumber metadata');
@@ -801,10 +764,11 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
 
   const deleteDepense = useCallback(async (index: number) => {
     try {
+      assertDataReady();
       const actualRowNumber = state.depenses[index]?._rowNumber;
       if (actualRowNumber === undefined) {
         throw new Error('Depense missing _rowNumber metadata');
@@ -819,7 +783,7 @@ export function DataProvider({ children }: DataProviderProps) {
     } finally {
       auditAfterChange();
     }
-  }, [state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
+  }, [assertDataReady, state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
 
   // ==================== COMPTES ====================
 
@@ -835,20 +799,14 @@ export function DataProvider({ children }: DataProviderProps) {
     };
 
     // Credit: All encaissed payments (non-associatif)
-    state.paiements.forEach((paiement) => {
-      if (paiement.date_encaissement) {
-        monCompte.balance += paiement.total;
-        monCompte.paiements!.push(paiement);
-      }
-    });
-
-    // Debit: All expenses on "Mon compte"
-    state.depenses.forEach((depense) => {
-      if (depense.compte === MON_COMPTE) {
-        monCompte.balance -= depense.montant;
-        monCompte.depenses!.push(depense);
-      }
-    });
+    const paidPayments = state.paiements.filter((paiement) => paiement.date_encaissement);
+    const personalExpenses = state.depenses.filter((depense) => depense.compte === MON_COMPTE);
+    monCompte.balance = sumAmounts([
+      ...paidPayments.map((paiement) => paiement.total),
+      ...personalExpenses.map((depense) => -depense.montant),
+    ]);
+    monCompte.paiements = paidPayments;
+    monCompte.depenses = personalExpenses;
 
     comptesMap.set(MON_COMPTE, monCompte);
 
@@ -860,25 +818,18 @@ export function DataProvider({ children }: DataProviderProps) {
       const clientDepenses = state.depenses.filter((d) => d.compte === client.nom);
 
       if (clientPrestations.length > 0 || clientDepenses.length > 0) {
-        let balance = 0;
-
-        // Credit: Associative prestations
-        clientPrestations.forEach((prestation) => {
-          balance += prestation.montant;
-        });
-
-        // Debit: Expenses
-        clientDepenses.forEach((depense) => {
-          balance -= depense.montant;
-        });
+        const balance = sumAmounts([
+          ...clientPrestations.map((prestation) => prestation.montant),
+          ...clientDepenses.map((depense) => -depense.montant),
+        ]);
 
         // Debug logging for account calculation
         if (clientPrestations.length > 0 || clientDepenses.length > 0) {
           console.log(`📊 Compte "${client.nom}":`, {
             prestations: clientPrestations.length,
-            totalPrestations: clientPrestations.reduce((sum, p) => sum + p.montant, 0),
+            totalPrestations: sumAmounts(clientPrestations.map((p) => p.montant)),
             depenses: clientDepenses.length,
-            totalDepenses: clientDepenses.reduce((sum, d) => sum + d.montant, 0),
+            totalDepenses: sumAmounts(clientDepenses.map((d) => d.montant)),
             balance,
           });
         }

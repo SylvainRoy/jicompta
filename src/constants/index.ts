@@ -19,6 +19,31 @@ export const SHEET_TABS = {
   JOURNAL: 'Journal',
 } as const;
 
+export const REQUIRED_COLUMNS = {
+  [SHEET_TABS.CLIENTS]: ['nom', 'email', 'telephone', 'adresse', 'numero_siret'],
+  [SHEET_TABS.TYPE_PRESTATION]: ['nom', 'montant_suggere'],
+  [SHEET_TABS.PRESTATION]: [
+    'date',
+    'nom_client',
+    'type_prestation',
+    'montant',
+    'paiement_id',
+    'associatif',
+    'notes',
+  ],
+  [SHEET_TABS.PAIEMENT]: [
+    'reference',
+    'client',
+    'total',
+    'date_encaissement',
+    'mode_encaissement',
+    'facture',
+    'recu',
+    'notes',
+  ],
+  [SHEET_TABS.DEPENSE]: ['date', 'compte', 'montant', 'description'],
+} as const;
+
 // Google Sheets Column Mapping
 export const SHEET_COLUMNS = {
   CLIENTS: {

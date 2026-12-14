@@ -10,6 +10,7 @@ import { TEMPLATE_PLACEHOLDERS, MON_COMPTE } from '@/constants';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { compareNames } from '@/utils/search';
+import { sumAmounts, toCents } from '@/utils/money';
 
 const DOCS_API_BASE = 'https://docs.googleapis.com/v1';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -430,7 +431,7 @@ export function computeTaxReport(
   });
 
   // Calculate statistics
-  const totalRevenue = yearPaiements.reduce((sum, p) => sum + (Number(p.total) || 0), 0);
+  const totalRevenue = sumAmounts(yearPaiements.map((p) => p.total));
 
   // Revenue by month
   const revenueByMonth: Record<string, number> = {};
@@ -441,24 +442,24 @@ export function computeTaxReport(
   yearPaiements.forEach((p) => {
     if (p.date_encaissement) {
       const month = p.date_encaissement.split('-')[1];
-      revenueByMonth[month] = (revenueByMonth[month] || 0) + (Number(p.total) || 0);
+      revenueByMonth[month] = sumAmounts([revenueByMonth[month] ?? 0, p.total]);
     }
   });
 
   // Revenue by client
   const revenueByClient: Record<string, number> = {};
   yearPaiements.forEach((p) => {
-    revenueByClient[p.client] = (revenueByClient[p.client] || 0) + (Number(p.total) || 0);
+    revenueByClient[p.client] = sumAmounts([revenueByClient[p.client] ?? 0, p.total]);
   });
   const allClients = Object.entries(revenueByClient)
-    .sort(([, a], [, b]) => b - a);
+    .sort(([, a], [, b]) => toCents(b) - toCents(a));
 
   // Revenue by service type
   const revenueByType: Record<string, number> = {};
   yearPaiements.forEach((pmt) => {
     const linkedPrestations = prestations.filter((p) => p.paiement_id === pmt.reference);
     linkedPrestations.forEach((p) => {
-      revenueByType[p.type_prestation] = (revenueByType[p.type_prestation] || 0) + (Number(p.montant) || 0);
+      revenueByType[p.type_prestation] = sumAmounts([revenueByType[p.type_prestation] ?? 0, p.montant]);
     });
   });
 
@@ -466,7 +467,7 @@ export function computeTaxReport(
   const revenueByMethod: Record<string, number> = {};
   yearPaiements.forEach((p) => {
     const method = p.mode_encaissement || 'Non spécifié';
-    revenueByMethod[method] = (revenueByMethod[method] || 0) + (Number(p.total) || 0);
+    revenueByMethod[method] = sumAmounts([revenueByMethod[method] ?? 0, p.total]);
   });
 
   // Expenses by month
@@ -479,7 +480,7 @@ export function computeTaxReport(
     if (d.compte !== MON_COMPTE || !d.date) return;
     const [depenseYear, depenseMonth] = d.date.split('-');
     if (parseInt(depenseYear, 10) !== year) return;
-    expensesByMonth[depenseMonth] = (expensesByMonth[depenseMonth] || 0) + (Number(d.montant) || 0);
+    expensesByMonth[depenseMonth] = sumAmounts([expensesByMonth[depenseMonth] ?? 0, d.montant]);
   });
 
   // Prestations encaissées (rattachées à l'année d'encaissement, pas de réalisation)
@@ -511,14 +512,20 @@ export function computeTaxReport(
       ...credits.map((m) => ({ date: m.date, nature: creditNature, libelle: m.label, credit: m.montant, debit: 0 })),
       ...debits.map((m) => ({ date: m.date, nature: 'Dépense' as const, libelle: m.label, credit: 0, debit: m.montant })),
     ];
-    const sum = (list: { montant: number }[]) => list.reduce((acc, m) => acc + m.montant, 0);
+    const sum = (list: { montant: number }[]) => sumAmounts(list.map((m) => m.montant));
 
-    const opening =
-      sum(credits.filter((m) => m.date < yearStart)) - sum(debits.filter((m) => m.date < yearStart));
+    const opening = sumAmounts([
+      sum(credits.filter((m) => m.date < yearStart)),
+      -sum(debits.filter((m) => m.date < yearStart)),
+    ]);
     const yearMovements = movements
       .filter((m) => m.date >= yearStart && m.date <= yearEnd)
       .sort((a, b) => a.date.localeCompare(b.date));
-    const closing = opening + sum(yearMovements.map((m) => ({ montant: m.credit }))) - sum(yearMovements.map((m) => ({ montant: m.debit })));
+    const closing = sumAmounts([
+      opening,
+      sum(yearMovements.map((m) => ({ montant: m.credit }))),
+      -sum(yearMovements.map((m) => ({ montant: m.debit }))),
+    ]);
 
     return { nom, opening, closing, movements: yearMovements };
   };
@@ -532,10 +539,10 @@ export function computeTaxReport(
       'Paiement encaissé',
       paiements
         .filter((p) => isISODate(p.date_encaissement))
-        .map((p) => ({ date: p.date_encaissement!, label: p.reference, montant: Number(p.total) || 0 })),
+        .map((p) => ({ date: p.date_encaissement!, label: p.reference, montant: p.total })),
       depenses
         .filter((d) => d.compte === MON_COMPTE && isISODate(d.date))
-        .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }))
+        .map((d) => ({ date: d.date, label: d.description, montant: d.montant }))
     )
   );
 
@@ -546,10 +553,10 @@ export function computeTaxReport(
       'Prestation associative',
       prestations
         .filter((p) => p.nom_client === client.nom && p.associatif && isISODate(p.date))
-        .map((p) => ({ date: p.date, label: p.type_prestation, montant: Number(p.montant) || 0 })),
+        .map((p) => ({ date: p.date, label: p.type_prestation, montant: p.montant })),
       depenses
         .filter((d) => d.compte === client.nom && isISODate(d.date))
-        .map((d) => ({ date: d.date, label: d.description, montant: Number(d.montant) || 0 }))
+        .map((d) => ({ date: d.date, label: d.description, montant: d.montant }))
     );
     if (account.opening !== 0 || account.movements.length > 0) {
       accounts.push(account);
@@ -574,24 +581,28 @@ export function computeTaxReport(
     },
     months: monthNames.map((label, i) => {
       const monthKey = String(i + 1).padStart(2, '0');
-      return { label, encaissements: revenueByMonth[monthKey] || 0, depenses: expensesByMonth[monthKey] || 0 };
+      return { label, encaissements: revenueByMonth[monthKey] ?? 0, depenses: expensesByMonth[monthKey] ?? 0 };
     }),
     quarters: quarterNames.map((label, q) => {
-      let encaissements = 0;
-      let expenses = 0;
+      const encaissementsParMois: number[] = [];
+      const depensesParMois: number[] = [];
       for (let m = 1; m <= 3; m++) {
         const monthKey = String(q * 3 + m).padStart(2, '0');
-        encaissements += revenueByMonth[monthKey] || 0;
-        expenses += expensesByMonth[monthKey] || 0;
+        encaissementsParMois.push(revenueByMonth[monthKey] ?? 0);
+        depensesParMois.push(expensesByMonth[monthKey] ?? 0);
       }
-      return { label, encaissements, depenses: expenses };
+      return {
+        label,
+        encaissements: sumAmounts(encaissementsParMois),
+        depenses: sumAmounts(depensesParMois),
+      };
     }),
     byClient: allClients.map(([label, montant]) => ({ label, montant })),
     byType: Object.entries(revenueByType)
-      .sort(([, a], [, b]) => b - a)
+      .sort(([, a], [, b]) => toCents(b) - toCents(a))
       .map(([label, montant]) => ({ label, montant })),
     byMethod: Object.entries(revenueByMethod)
-      .sort(([, a], [, b]) => b - a)
+      .sort(([, a], [, b]) => toCents(b) - toCents(a))
       .map(([method, montant]) => ({
         label: method.charAt(0).toUpperCase() + method.slice(1),
         montant,
@@ -602,7 +613,7 @@ export function computeTaxReport(
         datePrestation: p.date,
         client: p.nom_client,
         type: p.type_prestation,
-        montant: Number(p.montant) || 0,
+        montant: p.montant,
         dateEncaissement: p.date_encaissement,
       })),
     paiements: yearPaiements
@@ -611,7 +622,7 @@ export function computeTaxReport(
         dateEncaissement: p.date_encaissement || '',
         client: p.client,
         reference: p.reference,
-        montant: Number(p.total) || 0,
+        montant: p.total,
         mode: p.mode_encaissement || 'Non spécifié',
       })),
     accounts,
@@ -646,11 +657,11 @@ export function renderTaxReportHtml(data: TaxReportData): string {
       <thead><tr><th>${esc(labelHeader)}</th><th class="num">Encaissements</th><th class="num">Dépenses</th><th class="num">Bénéfice</th></tr></thead>
       <tbody>
         ${rows.map((r) => {
-          const net = r.encaissements - r.depenses;
+          const net = sumAmounts([r.encaissements, -r.depenses]);
           return `<tr><td>${esc(r.label)}</td>${numCell(money(r.encaissements))}${numCell(money(r.depenses))}<td class="num${net < 0 ? ' negative' : ''}">${money(net)}</td></tr>`;
         }).join('')}
       </tbody>
-      <tfoot><tr><td>TOTAL</td>${numCell(money(rows.reduce((s, r) => s + r.encaissements, 0)))}${numCell(money(rows.reduce((s, r) => s + r.depenses, 0)))}${numCell(money(rows.reduce((s, r) => s + r.encaissements - r.depenses, 0)))}</tr></tfoot>
+      <tfoot><tr><td>TOTAL</td>${numCell(money(sumAmounts(rows.map((r) => r.encaissements))))}${numCell(money(sumAmounts(rows.map((r) => r.depenses))))}${numCell(money(sumAmounts(rows.map((r) => sumAmounts([r.encaissements, -r.depenses])))))}</tr></tfoot>
     </table>`;
 
   const labelAmountTable = (rows: { label: string; montant: number }[], labelHeader: string) => `
@@ -659,15 +670,15 @@ export function renderTaxReportHtml(data: TaxReportData): string {
       <tbody>
         ${rows.map((r) => `<tr><td>${esc(r.label)}</td>${numCell(money(r.montant))}</tr>`).join('')}
       </tbody>
-      <tfoot><tr><td>TOTAL</td>${numCell(money(rows.reduce((s, r) => s + r.montant, 0)))}</tr></tfoot>
+      <tfoot><tr><td>TOTAL</td>${numCell(money(sumAmounts(rows.map((r) => r.montant))))}</tr></tfoot>
     </table>`;
 
   const balanceCell = (amount: number, bold: boolean) =>
     `<td colspan="2" class="num${bold ? ' total-row' : ''}">${money(amount)}</td>`;
 
   const accountTable = (account: TaxReportAccount) => {
-    const creditTotal = account.movements.reduce((s, m) => s + m.credit, 0);
-    const debitTotal = account.movements.reduce((s, m) => s + m.debit, 0);
+    const creditTotal = sumAmounts(account.movements.map((m) => m.credit));
+    const debitTotal = sumAmounts(account.movements.map((m) => m.debit));
     return `
     <h3>${esc(account.nom)}</h3>
     <table>
@@ -785,7 +796,7 @@ export function renderTaxReportHtml(data: TaxReportData): string {
         <tbody>
           ${data.prestations.map((p) => `<tr><td class="num">${date(p.datePrestation)}</td><td class="preline">${esc(p.client)}</td><td class="preline">${esc(p.type)}</td>${numCell(money(p.montant))}<td class="num">${date(p.dateEncaissement)}</td></tr>`).join('')}
         </tbody>
-        <tfoot><tr><td colspan="3">TOTAL</td>${numCell(money(data.prestations.reduce((s, p) => s + p.montant, 0)))}<td></td></tr></tfoot>
+        <tfoot><tr><td colspan="3">TOTAL</td>${numCell(money(sumAmounts(data.prestations.map((p) => p.montant))))}<td></td></tr></tfoot>
       </table>
     </section>
 
@@ -796,7 +807,7 @@ export function renderTaxReportHtml(data: TaxReportData): string {
         <tbody>
           ${data.paiements.map((p) => `<tr><td class="num">${date(p.dateEncaissement)}</td><td class="preline">${esc(p.client)}</td><td>${esc(p.reference)}</td>${numCell(money(p.montant))}<td class="preline">${esc(p.mode)}</td></tr>`).join('')}
         </tbody>
-        <tfoot><tr><td colspan="3">TOTAL</td>${numCell(money(data.paiements.reduce((s, p) => s + p.montant, 0)))}<td></td></tr></tfoot>
+        <tfoot><tr><td colspan="3">TOTAL</td>${numCell(money(sumAmounts(data.paiements.map((p) => p.montant))))}<td></td></tr></tfoot>
       </table>
     </section>
 

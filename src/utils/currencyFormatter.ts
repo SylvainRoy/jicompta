@@ -12,7 +12,7 @@
 export function formatCurrency(amount: number | string, includeCurrency: boolean = true): string {
   const numAmount = typeof amount === 'string' ? parseFloat(amount) : amount;
 
-  if (isNaN(numAmount)) return '0,00 €';
+  if (!Number.isFinite(numAmount)) return 'Montant illisible';
 
   // Format with French locale
   const formatted = new Intl.NumberFormat('fr-FR', {

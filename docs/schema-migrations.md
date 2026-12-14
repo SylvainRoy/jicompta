@@ -48,6 +48,8 @@ When the app loads (`DataContext.refreshAll()` -> `runMigrations()`):
    - Update `schema_version` in `_Meta` to `migration.version`
 7. `clearColumnMapCache()` invalidates the header-based column cache (since migrations may add columns or sheets).
 
+Migration failures stop the refresh: the application does not load a new data snapshot, retains the previous data in memory, and reports the migration error. A spreadsheet whose schema version is newer than the running application is also blocked from loading.
+
 ### Header-Based Column Resolution
 
 The app reads data by column **name** (from the header row), not by column **position**. This means:

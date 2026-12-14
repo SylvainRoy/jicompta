@@ -8,7 +8,7 @@
 
 import { getAccessToken } from './googleAuth';
 import { getConfigValue, verifyEnvironmentAccess } from './googleSetup';
-import { SHEET_TABS } from '@/constants';
+import { API_LIMITS, REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import type {
   Client,
   TypePrestation,
@@ -28,6 +28,26 @@ const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 // ==================== COLUMN MAP INFRASTRUCTURE ====================
 
 type ColumnMap = Record<string, number>;
+export type DataSheetTab =
+  | typeof SHEET_TABS.CLIENTS
+  | typeof SHEET_TABS.TYPE_PRESTATION
+  | typeof SHEET_TABS.PRESTATION
+  | typeof SHEET_TABS.PAIEMENT
+  | typeof SHEET_TABS.DEPENSE;
+
+export interface SnapshotSheet {
+  columns: ColumnMap;
+  rows: unknown[][];
+}
+
+export interface DataSnapshot {
+  clients: Client[];
+  typesPrestations: TypePrestation[];
+  prestations: Prestation[];
+  paiements: Paiement[];
+  depenses: Depense[];
+  sheets: Record<DataSheetTab, SnapshotSheet>;
+}
 
 /** Cache of column maps per sheet tab, populated on first read */
 const columnMapCache: Record<string, ColumnMap> = {};
@@ -35,8 +55,15 @@ const columnMapCache: Record<string, ColumnMap> = {};
 /**
  * Convert a 0-based column index to a letter (0=A, 1=B, ..., 25=Z)
  */
-function columnLetter(index: number): string {
-  return String.fromCharCode(65 + index);
+export function columnLetter(index: number): string {
+  let remainder = index + 1;
+  let result = '';
+  while (remainder > 0) {
+    const digit = (remainder - 1) % 26;
+    result = String.fromCharCode(65 + digit) + result;
+    remainder = Math.floor((remainder - 1) / 26);
+  }
+  return result;
 }
 
 /**
@@ -47,7 +74,7 @@ async function readSheetWithHeaders(sheetTab: string): Promise<{
   columns: ColumnMap;
   rows: unknown[][];
 }> {
-  const allRows = await readRange(`${sheetTab}!A1:Z`);
+  const allRows = await readRange(sheetTab);
 
   if (allRows.length === 0) {
     return { columns: {}, rows: [] };
@@ -76,7 +103,7 @@ async function getColumnMap(sheetTab: string): Promise<ColumnMap> {
     return columnMapCache[sheetTab];
   }
 
-  const headerRows = await readRange(`${sheetTab}!1:1`);
+  const headerRows = await readRange(sheetTab);
   if (headerRows.length === 0 || headerRows[0].length === 0) {
     throw new Error(`Sheet "${sheetTab}" has no headers`);
   }
@@ -119,8 +146,101 @@ function getCellOptionalString(row: unknown[], columns: ColumnMap, colName: stri
 function getCellNumber(row: unknown[], columns: ColumnMap, colName: string, fallback = 0): number {
   const idx = columns[colName];
   if (idx === undefined) return fallback;
-  const num = parseFloat(String(row[idx] || '0'));
-  return isNaN(num) ? fallback : num;
+  const value = row[idx];
+  if (value === undefined || value === null || value === '') return 0;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
+  if (typeof value !== 'string') return Number.NaN;
+
+  const normalized = value
+    .trim()
+    .replace(/€\s*$/u, '')
+    .replace(/[ \u00a0\u202f]/gu, '')
+    .replace(',', '.');
+  if (!normalized) return 0;
+  return /^-?\d+(\.\d+)?$/.test(normalized) ? Number(normalized) : Number.NaN;
+}
+
+function parseClients(columns: ColumnMap, rows: unknown[][]): Client[] {
+  const clients: Client[] = [];
+  rows.forEach((row, index) => {
+    if (!(getCellString(row, columns, 'nom') || getCellString(row, columns, 'email'))) return;
+    clients.push({
+      nom: getCellString(row, columns, 'nom'),
+      email: getCellString(row, columns, 'email'),
+      telephone: getCellOptionalString(row, columns, 'telephone'),
+      adresse: getCellOptionalString(row, columns, 'adresse'),
+      numero_siret: getCellOptionalString(row, columns, 'numero_siret'),
+      _rowNumber: index,
+    });
+  });
+  return clients;
+}
+
+function parseTypesPrestations(columns: ColumnMap, rows: unknown[][]): TypePrestation[] {
+  const types: TypePrestation[] = [];
+  rows.forEach((row, index) => {
+    if (!getCellString(row, columns, 'nom')) return;
+    types.push({
+      nom: getCellString(row, columns, 'nom'),
+      montant_suggere: getCellNumber(row, columns, 'montant_suggere'),
+      _rowNumber: index,
+    });
+  });
+  return types;
+}
+
+function parsePrestations(columns: ColumnMap, rows: unknown[][]): Prestation[] {
+  const prestations: Prestation[] = [];
+  rows.forEach((row, index) => {
+    if (!(getCellString(row, columns, 'date') || getCellString(row, columns, 'nom_client') ||
+          getCellString(row, columns, 'type_prestation') || getCellString(row, columns, 'montant'))) return;
+    prestations.push({
+      date: getCellString(row, columns, 'date'),
+      nom_client: getCellString(row, columns, 'nom_client'),
+      type_prestation: getCellString(row, columns, 'type_prestation'),
+      montant: getCellNumber(row, columns, 'montant'),
+      paiement_id: getCellOptionalString(row, columns, 'paiement_id'),
+      associatif: getCellBoolean(row, columns, 'associatif'),
+      notes: getCellOptionalString(row, columns, 'notes'),
+      _rowNumber: index,
+    });
+  });
+  return prestations;
+}
+
+function parsePaiements(columns: ColumnMap, rows: unknown[][]): Paiement[] {
+  const paiements: Paiement[] = [];
+  rows.forEach((row, index) => {
+    if (!(getCellString(row, columns, 'reference') || getCellString(row, columns, 'client'))) return;
+    paiements.push({
+      reference: getCellString(row, columns, 'reference'),
+      client: getCellString(row, columns, 'client'),
+      total: getCellNumber(row, columns, 'total'),
+      date_encaissement: getCellOptionalString(row, columns, 'date_encaissement'),
+      mode_encaissement: getCellOptionalString(row, columns, 'mode_encaissement') as Paiement['mode_encaissement'],
+      facture: getCellOptionalString(row, columns, 'facture'),
+      recu: getCellOptionalString(row, columns, 'recu'),
+      notes: getCellOptionalString(row, columns, 'notes'),
+      _rowNumber: index,
+    });
+  });
+  return paiements;
+}
+
+function parseDepenses(columns: ColumnMap, rows: unknown[][]): Depense[] {
+  const depenses: Depense[] = [];
+  rows.forEach((row, index) => {
+    if (!(getCellString(row, columns, 'date') || getCellString(row, columns, 'compte') ||
+          getCellString(row, columns, 'montant'))) return;
+    depenses.push({
+      date: getCellString(row, columns, 'date'),
+      compte: getCellString(row, columns, 'compte'),
+      montant: getCellNumber(row, columns, 'montant'),
+      description: getCellString(row, columns, 'description'),
+      _rowNumber: index,
+    });
+  });
+  return depenses;
 }
 
 function getCellBoolean(row: unknown[], columns: ColumnMap, colName: string): boolean {
@@ -170,7 +290,7 @@ function buildEmptyRow(columns: ColumnMap): unknown[] {
 async function appendRowSafely(sheetTab: string, row: unknown[]): Promise<void> {
   const lastCol = columnLetter(Math.max(row.length - 1, 0));
   // Count existing rows (header + data; the API trims trailing empties).
-  const existing = await readRange(`${sheetTab}!A1:Z`);
+  const existing = await readRange(sheetTab);
   const nextRow = existing.length + 1; // 1-based row number to write into
   await writeRange(`${sheetTab}!A${nextRow}:${lastCol}${nextRow}`, [row]);
 }
@@ -228,14 +348,38 @@ async function sheetsRequest<T>(
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(url, options);
+  const normalizedMethod = method.toUpperCase();
+  let failures = 0;
+  while (true) {
+    let response: Response;
+    try {
+      response = await fetch(url, options);
+    } catch (cause) {
+      const canRetry = normalizedMethod === 'GET' && failures < API_LIMITS.MAX_RETRIES - 1;
+      if (!canRetry) throw cause;
+      await new Promise((resolve) => setTimeout(resolve, retryBaseDelay * 2 ** failures));
+      failures++;
+      continue;
+    }
 
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ error: 'Unknown error' }));
-    throw new Error(error.error?.message || 'API request failed');
+    if (response.ok) return response.json();
+
+    const responseError = await response.json().catch(() => ({ error: 'Unknown error' }));
+    const error = new Error(responseError.error?.message || 'API request failed') as Error & { status: number };
+    error.status = response.status;
+    const canRetry =
+      response.status === 429 ||
+      (normalizedMethod === 'GET' && response.status >= 500);
+    if (!canRetry || failures >= API_LIMITS.MAX_RETRIES - 1) throw error;
+    await new Promise((resolve) => setTimeout(resolve, retryBaseDelay * 2 ** failures));
+    failures++;
   }
+}
 
-  return response.json();
+let retryBaseDelay: number = API_LIMITS.RETRY_DELAY;
+
+export function setRetryBaseDelay(ms: number): void {
+  retryBaseDelay = ms;
 }
 
 /**
@@ -244,13 +388,64 @@ async function sheetsRequest<T>(
 async function readRange(range: string): Promise<unknown[][]> {
   try {
     const response = await sheetsRequest<{ values?: unknown[][] }>(
-      `/values/${encodeURIComponent(range)}`
+      `/values/${encodeURIComponent(range)}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`
     );
     return response.values || [];
   } catch (error) {
     console.error('Error reading range:', error);
     throw error;
   }
+}
+
+/**
+ * Load and parse all business sheets from one consistent batch read.
+ */
+export async function loadSnapshot(): Promise<DataSnapshot> {
+  const tabs = [
+    SHEET_TABS.CLIENTS,
+    SHEET_TABS.TYPE_PRESTATION,
+    SHEET_TABS.PRESTATION,
+    SHEET_TABS.PAIEMENT,
+    SHEET_TABS.DEPENSE,
+  ] as const;
+  const ranges = tabs.map((tab) => `ranges=${encodeURIComponent(tab)}`).join('&');
+  const response = await sheetsRequest<{
+    valueRanges?: { values?: unknown[][] }[];
+  }>(
+    `/values:batchGet?${ranges}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`
+  );
+
+  const sheets = {} as Record<DataSheetTab, SnapshotSheet>;
+  tabs.forEach((tab, index) => {
+    const allRows = response.valueRanges?.[index]?.values || [];
+    const headers = (allRows[0] || []).map((header) => String(header).trim().toLowerCase());
+    const columns: ColumnMap = {};
+    headers.forEach((header, columnIndex) => {
+      if (header) columns[header] = columnIndex;
+    });
+    for (const requiredColumn of REQUIRED_COLUMNS[tab]) {
+      if (columns[requiredColumn] === undefined) {
+        throw new Error(`Colonne "${requiredColumn}" manquante dans la feuille "${tab}"`);
+      }
+    }
+    columnMapCache[tab] = columns;
+    sheets[tab] = { columns, rows: allRows.slice(1) };
+  });
+
+  return {
+    clients: parseClients(sheets[SHEET_TABS.CLIENTS].columns, sheets[SHEET_TABS.CLIENTS].rows),
+    typesPrestations: parseTypesPrestations(
+      sheets[SHEET_TABS.TYPE_PRESTATION].columns,
+      sheets[SHEET_TABS.TYPE_PRESTATION].rows
+    ),
+    prestations: parsePrestations(
+      sheets[SHEET_TABS.PRESTATION].columns,
+      sheets[SHEET_TABS.PRESTATION].rows
+    ),
+    paiements: parsePaiements(sheets[SHEET_TABS.PAIEMENT].columns, sheets[SHEET_TABS.PAIEMENT].rows),
+    depenses: parseDepenses(sheets[SHEET_TABS.DEPENSE].columns, sheets[SHEET_TABS.DEPENSE].rows),
+    sheets,
+  };
 }
 
 /**
@@ -469,17 +664,11 @@ export async function runDatabaseAudit(options?: {
   verifierFichiers?: boolean;
   onProgress?: (done: number, total: number) => void;
 }): Promise<AuditReport> {
-  const [clientsRes, typesRes, prestationsRes, paiementsRes, depensesRes] = await Promise.all([
-    getClients(),
-    getTypesPrestations(),
-    getPrestations(),
-    getPaiements(),
-    getDepenses(),
-  ]);
-
-  const error = clientsRes.error || typesRes.error || prestationsRes.error || paiementsRes.error || depensesRes.error;
-  if (error) {
-    throw new Error(`Lecture des données impossible : ${error}`);
+  let snapshot: DataSnapshot;
+  try {
+    snapshot = await loadSnapshot();
+  } catch (error) {
+    throw new Error(`Lecture des données impossible : ${String(error)}`);
   }
 
   let fichiers;
@@ -488,7 +677,7 @@ export async function runDatabaseAudit(options?: {
     const inventory = await listRepositoryFiles();
     inventaire = { files: inventory.files, missingFolders: inventory.missingFolders, folders: inventory.folders };
     const links: FileLinkToCheck[] = [];
-    for (const p of paiementsRes.data) {
+    for (const p of snapshot.paiements) {
       if (p.facture?.trim()) {
         links.push({ reference: p.reference, client: p.client, kind: 'facture', url: p.facture });
       }
@@ -501,11 +690,11 @@ export async function runDatabaseAudit(options?: {
 
   return auditDatabaseReport(
     {
-      clients: clientsRes.data,
-      typesPrestations: typesRes.data,
-      prestations: prestationsRes.data,
-      paiements: paiementsRes.data,
-      depenses: depensesRes.data,
+      clients: snapshot.clients,
+      typesPrestations: snapshot.typesPrestations,
+      prestations: snapshot.prestations,
+      paiements: snapshot.paiements,
+      depenses: snapshot.depenses,
     },
     fichiers || inventaire ? { fichiers, inventaire } : undefined
   );
@@ -519,25 +708,7 @@ export async function runDatabaseAudit(options?: {
 export async function getClients(): Promise<GoogleSheetsResponse<Client>> {
   try {
     const { columns, rows } = await readSheetWithHeaders(SHEET_TABS.CLIENTS);
-
-    const clients: Client[] = [];
-
-    rows.forEach((row, index) => {
-      if (!(getCellString(row, columns, 'nom') || getCellString(row, columns, 'email'))) {
-        return;
-      }
-
-      clients.push({
-        nom: getCellString(row, columns, 'nom'),
-        email: getCellString(row, columns, 'email'),
-        telephone: getCellOptionalString(row, columns, 'telephone'),
-        adresse: getCellOptionalString(row, columns, 'adresse'),
-        numero_siret: getCellOptionalString(row, columns, 'numero_siret'),
-        _rowNumber: index,
-      });
-    });
-
-    return { data: clients };
+    return { data: parseClients(columns, rows) };
   } catch (error) {
     return { data: [], error: String(error) };
   }
@@ -813,22 +984,7 @@ export async function renameTypePrestation(
 export async function getTypesPrestations(): Promise<GoogleSheetsResponse<TypePrestation>> {
   try {
     const { columns, rows } = await readSheetWithHeaders(SHEET_TABS.TYPE_PRESTATION);
-
-    const types: TypePrestation[] = [];
-
-    rows.forEach((row, index) => {
-      if (!getCellString(row, columns, 'nom')) {
-        return;
-      }
-
-      types.push({
-        nom: getCellString(row, columns, 'nom'),
-        montant_suggere: getCellNumber(row, columns, 'montant_suggere'),
-        _rowNumber: index,
-      });
-    });
-
-    return { data: types };
+    return { data: parseTypesPrestations(columns, rows) };
   } catch (error) {
     return { data: [], error: String(error) };
   }
@@ -903,28 +1059,7 @@ export async function deleteTypePrestation(rowIndex: number): Promise<void> {
 export async function getPrestations(): Promise<GoogleSheetsResponse<Prestation>> {
   try {
     const { columns, rows } = await readSheetWithHeaders(SHEET_TABS.PRESTATION);
-
-    const prestations: Prestation[] = [];
-
-    rows.forEach((row, index) => {
-      if (!(getCellString(row, columns, 'date') || getCellString(row, columns, 'nom_client') ||
-            getCellString(row, columns, 'type_prestation') || getCellString(row, columns, 'montant'))) {
-        return;
-      }
-
-      prestations.push({
-        date: getCellString(row, columns, 'date'),
-        nom_client: getCellString(row, columns, 'nom_client'),
-        type_prestation: getCellString(row, columns, 'type_prestation'),
-        montant: getCellNumber(row, columns, 'montant'),
-        paiement_id: getCellOptionalString(row, columns, 'paiement_id'),
-        associatif: getCellBoolean(row, columns, 'associatif'),
-        notes: getCellOptionalString(row, columns, 'notes'),
-        _rowNumber: index,
-      });
-    });
-
-    return { data: prestations };
+    return { data: parsePrestations(columns, rows) };
   } catch (error) {
     return { data: [], error: String(error) };
   }
@@ -1033,28 +1168,7 @@ export async function updatePrestationsPaiementId(
 export async function getPaiements(): Promise<GoogleSheetsResponse<Paiement>> {
   try {
     const { columns, rows } = await readSheetWithHeaders(SHEET_TABS.PAIEMENT);
-
-    const paiements: Paiement[] = [];
-
-    rows.forEach((row, index) => {
-      if (!(getCellString(row, columns, 'reference') || getCellString(row, columns, 'client'))) {
-        return;
-      }
-
-      paiements.push({
-        reference: getCellString(row, columns, 'reference'),
-        client: getCellString(row, columns, 'client'),
-        total: getCellNumber(row, columns, 'total'),
-        date_encaissement: getCellOptionalString(row, columns, 'date_encaissement'),
-        mode_encaissement: getCellOptionalString(row, columns, 'mode_encaissement') as Paiement['mode_encaissement'],
-        facture: getCellOptionalString(row, columns, 'facture'),
-        recu: getCellOptionalString(row, columns, 'recu'),
-        notes: getCellOptionalString(row, columns, 'notes'),
-        _rowNumber: index,
-      });
-    });
-
-    return { data: paiements };
+    return { data: parsePaiements(columns, rows) };
   } catch (error) {
     return { data: [], error: String(error) };
   }
@@ -1138,25 +1252,7 @@ export async function deletePaiement(rowIndex: number): Promise<void> {
 export async function getDepenses(): Promise<GoogleSheetsResponse<Depense>> {
   try {
     const { columns, rows } = await readSheetWithHeaders(SHEET_TABS.DEPENSE);
-
-    const depenses: Depense[] = [];
-
-    rows.forEach((row, index) => {
-      if (!(getCellString(row, columns, 'date') || getCellString(row, columns, 'compte') ||
-            getCellString(row, columns, 'montant'))) {
-        return;
-      }
-
-      depenses.push({
-        date: getCellString(row, columns, 'date'),
-        compte: getCellString(row, columns, 'compte'),
-        montant: getCellNumber(row, columns, 'montant'),
-        description: getCellString(row, columns, 'description'),
-        _rowNumber: index,
-      });
-    });
-
-    return { data: depenses };
+    return { data: parseDepenses(columns, rows) };
   } catch (error) {
     return { data: [], error: String(error) };
   }

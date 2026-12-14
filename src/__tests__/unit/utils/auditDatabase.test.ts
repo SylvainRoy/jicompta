@@ -159,7 +159,7 @@ describe('auditDatabase', () => {
       expect(messages(data).join('\n')).toContain('total 60,00 € différent de la somme des prestations liées 50,00 €');
     });
 
-    it('tolerates floating point rounding in totals', () => {
+    it('compares payment totals exactly in cents', () => {
       const data = baseData();
       data.prestations[0].montant = 0.1;
       data.prestations.push({ ...data.prestations[0], date: '2026-01-11', montant: 0.2 });
@@ -232,6 +232,21 @@ describe('auditDatabase', () => {
       const data = baseData();
       data.depenses.push({ date: '2026-02-01', compte: 'Mon compte', montant: -5, description: 'Achat' });
       expect(messages(data).join('\n')).toContain('Dépense "Achat": montant invalide (-5)');
+    });
+
+    it('reports non-finite amounts as unreadable', () => {
+      const data = baseData();
+      data.typesPrestations[0].montant_suggere = Number.NaN;
+      data.prestations[0].montant = Number.NaN;
+      data.paiements[0].total = Number.NaN;
+      data.depenses.push({
+        date: '2026-02-01',
+        compte: 'Mon compte',
+        montant: Number.NaN,
+        description: 'Achat',
+      });
+      const unreadable = messages(data).filter((message) => message.includes('montant illisible'));
+      expect(unreadable).toHaveLength(4);
     });
   });
 

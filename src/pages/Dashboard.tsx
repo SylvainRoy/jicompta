@@ -11,6 +11,7 @@ import Loading from '@/components/common/Loading';
 import Button from '@/components/common/Button';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
+import { sumAmounts, toCents } from '@/utils/money';
 
 export default function Dashboard() {
   const { prestations, paiements, clients, typesPrestations, depenses, comptes, isLoading } = useData();
@@ -51,18 +52,12 @@ export default function Dashboard() {
         });
 
     const nombrePrestations = filteredPrestations.length;
-    const montantPrestations = filteredPrestations.reduce(
-      (sum, p) => sum + (Number(p.montant) || 0),
-      0
-    );
+    const montantPrestations = sumAmounts(filteredPrestations.map((p) => p.montant));
 
     // Prestations without payment (non-associative)
     const prestationsSansPaiement = filteredPrestations.filter((p) => !p.paiement_id);
     const nombrePrestationsSansPaiement = prestationsSansPaiement.length;
-    const montantPrestationsSansPaiement = prestationsSansPaiement.reduce(
-      (sum, p) => sum + (Number(p.montant) || 0),
-      0
-    );
+    const montantPrestationsSansPaiement = sumAmounts(prestationsSansPaiement.map((p) => p.montant));
 
     // Paiements encaissés in selected year
     const paiementsEncaisses = selectedYear === 'all'
@@ -73,21 +68,15 @@ export default function Dashboard() {
           return year === selectedYear;
         });
     const nombrePaiementsEncaisses = paiementsEncaisses.length;
-    const montantPaiementsEncaisses = paiementsEncaisses.reduce(
-      (sum, p) => sum + (Number(p.total) || 0),
-      0
-    );
+    const montantPaiementsEncaisses = sumAmounts(paiementsEncaisses.map((p) => p.total));
 
     // All pending paiements (not filtered by year)
     const paiementsEnAttente = paiements.filter((p) => !p.date_encaissement);
     const nombrePaiementsEnAttente = paiementsEnAttente.length;
-    const montantPaiementsEnAttente = paiementsEnAttente.reduce(
-      (sum, p) => sum + (Number(p.total) || 0),
-      0
-    );
+    const montantPaiementsEnAttente = sumAmounts(paiementsEnAttente.map((p) => p.total));
 
     // Total potential revenue (encaissés for year + all pending)
-    const montantPaiementsTotal = montantPaiementsEncaisses + montantPaiementsEnAttente;
+    const montantPaiementsTotal = sumAmounts([montantPaiementsEncaisses, montantPaiementsEnAttente]);
 
     // Top 3 clients with most pending payments
     const clientPendingPayments: Record<string, { count: number; total: number }> = {};
@@ -96,12 +85,12 @@ export default function Dashboard() {
         clientPendingPayments[p.client] = { count: 0, total: 0 };
       }
       clientPendingPayments[p.client].count++;
-      clientPendingPayments[p.client].total += Number(p.total) || 0;
+      clientPendingPayments[p.client].total = sumAmounts([clientPendingPayments[p.client].total, p.total]);
     });
 
     const topClientsWithPendingPayments = Object.entries(clientPendingPayments)
       .map(([client, data]) => ({ client, ...data }))
-      .sort((a, b) => b.total - a.total)
+      .sort((a, b) => toCents(b.total) - toCents(a.total))
       .slice(0, 3);
 
     return {
@@ -381,7 +370,7 @@ export default function Dashboard() {
                     </p>
                   </div>
                   <div className="text-right ml-4">
-                    <p className={`text-lg font-bold ${compte.balance >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                    <p className={`text-lg font-bold ${toCents(compte.balance) >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                       {formatCurrency(compte.balance)}
                     </p>
                   </div>

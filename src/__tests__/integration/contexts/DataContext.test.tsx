@@ -128,6 +128,23 @@ function setupDefaultMocks() {
   mockSheets.getPrestations.mockResolvedValue({ data: [...mockPrestations] })
   mockSheets.getPaiements.mockResolvedValue({ data: [...mockPaiements] })
   mockSheets.getDepenses.mockResolvedValue({ data: [...mockDepenses] })
+  mockSheets.loadSnapshot.mockImplementation(async () => {
+    const [clients, typesPrestations, prestations, paiements, depenses] = await Promise.all([
+      mockSheets.getClients(),
+      mockSheets.getTypesPrestations(),
+      mockSheets.getPrestations(),
+      mockSheets.getPaiements(),
+      mockSheets.getDepenses(),
+    ])
+    return {
+      clients: clients.data,
+      typesPrestations: typesPrestations.data,
+      prestations: prestations.data,
+      paiements: paiements.data,
+      depenses: depenses.data,
+      sheets: {} as Awaited<ReturnType<typeof sheetsService.loadSnapshot>>['sheets'],
+    }
+  })
 
   mockSheets.addClient.mockResolvedValue(undefined)
   mockSheets.updateClient.mockResolvedValue(undefined)
@@ -148,6 +165,7 @@ function setupDefaultMocks() {
   mockSheets.deleteDepense.mockResolvedValue(undefined)
 
   mockSetup.runMigrations.mockResolvedValue(undefined)
+  mockSetup.getSchemaVersion.mockResolvedValue(3)
   mockSetup.getSafeMode.mockResolvedValue(true)
   mockSheets.runDatabaseAudit.mockResolvedValue({
     issues: [],
@@ -178,6 +196,14 @@ async function renderDataHook() {
 describe('DataContext', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    hoisted.authValue.user = {
+      ...hoisted.authValue.user,
+      email: 'test@example.com',
+    }
+    hoisted.configValue.config = {
+      ...hoisted.configValue.config,
+      spreadsheetId: 'mock-spreadsheet-id',
+    }
     setupDefaultMocks()
   })
 
@@ -195,6 +221,7 @@ describe('DataContext', () => {
       expect(result.current.prestations).toHaveLength(3)
       expect(result.current.paiements).toHaveLength(2)
       expect(result.current.depenses).toHaveLength(2)
+      expect(result.current.dataReady).toBe(true)
     })
 
     it('runs migrations before loading data', async () => {
@@ -202,13 +229,9 @@ describe('DataContext', () => {
       expect(mockSetup.runMigrations).toHaveBeenCalledWith('mock-spreadsheet-id')
     })
 
-    it('calls all 5 getters', async () => {
+    it('loads the full database snapshot', async () => {
       await renderDataHook()
-      expect(mockSheets.getClients).toHaveBeenCalledTimes(1)
-      expect(mockSheets.getTypesPrestations).toHaveBeenCalledTimes(1)
-      expect(mockSheets.getPrestations).toHaveBeenCalledTimes(1)
-      expect(mockSheets.getPaiements).toHaveBeenCalledTimes(1)
-      expect(mockSheets.getDepenses).toHaveBeenCalledTimes(1)
+      expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(1)
     })
 
     it('sets error state and notifies on failure', async () => {
@@ -216,7 +239,179 @@ describe('DataContext', () => {
       const { result } = renderHook(() => useData(), { wrapper })
       await waitFor(() => expect(result.current.isLoading).toBe(false))
       expect(result.current.error).toBe('Network error')
+      expect(result.current.dataReady).toBe(false)
       expect(mockNotifyError).toHaveBeenCalledWith('Network error')
+    })
+
+    it('keeps the last good data and blocks mutations after a persistent read failure', async () => {
+      const { result } = await renderDataHook()
+      const previousClients = result.current.clients
+      const previousPrestations = result.current.prestations
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Persistent read failure'))
+
+      await act(async () => {
+        await expect(result.current.refreshAll()).rejects.toThrow('Persistent read failure')
+      })
+
+      expect(result.current.clients).toEqual(previousClients)
+      expect(result.current.prestations).toEqual(previousPrestations)
+      expect(result.current.error).toBe('Persistent read failure')
+      expect(result.current.dataReady).toBe(false)
+      await act(async () => {
+        await expect(result.current.addClient({ nom: 'Blocked', email: '' })).rejects.toThrow(
+          'Les données ne sont pas complètement chargées. Rafraîchissez avant de modifier.'
+        )
+      })
+      expect(mockSheets.addClient).not.toHaveBeenCalled()
+    })
+
+    it('allows mutations during a refresh of the loaded account and spreadsheet', async () => {
+      const { result } = await renderDataHook()
+      let resolveBackgroundRefresh: (
+        snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>
+      ) => void = () => {}
+      mockSheets.loadSnapshot.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveBackgroundRefresh = resolve
+        })
+      )
+
+      let backgroundRefresh: Promise<void> = Promise.resolve()
+      act(() => {
+        backgroundRefresh = result.current.refreshAll()
+      })
+      await waitFor(() => expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(2))
+
+      expect(result.current.isLoading).toBe(true)
+      expect(result.current.dataReady).toBe(true)
+
+      await act(async () => {
+        await result.current.addClient({ nom: 'Added during refresh', email: '' })
+      })
+
+      expect(mockSheets.addClient).toHaveBeenCalledWith({
+        nom: 'Added during refresh',
+        email: '',
+      })
+
+      await act(async () => {
+        resolveBackgroundRefresh({
+          clients: [...mockClients],
+          typesPrestations: [...mockTypesPrestations],
+          prestations: [...mockPrestations],
+          paiements: [...mockPaiements],
+          depenses: [...mockDepenses],
+          sheets: {} as Awaited<ReturnType<typeof sheetsService.loadSnapshot>>['sheets'],
+        })
+        await backgroundRefresh
+      })
+    })
+
+    it('clears data when the account and spreadsheet change before a failed load', async () => {
+      const { result, rerender } = await renderDataHook()
+      expect(result.current.clients).toHaveLength(3)
+
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Account B load failed'))
+      hoisted.authValue.user = {
+        ...hoisted.authValue.user,
+        email: 'account-b@example.com',
+      }
+      hoisted.configValue.config = {
+        ...hoisted.configValue.config,
+        spreadsheetId: 'account-b-spreadsheet',
+      }
+
+      await act(async () => {
+        rerender()
+      })
+      await waitFor(() => expect(result.current.error).toBe('Account B load failed'))
+
+      expect(result.current.clients).toEqual([])
+      expect(result.current.typesPrestations).toEqual([])
+      expect(result.current.prestations).toEqual([])
+      expect(result.current.paiements).toEqual([])
+      expect(result.current.depenses).toEqual([])
+      expect(result.current.dataReady).toBe(false)
+      expect(mockNotifyError).toHaveBeenCalledWith('Account B load failed')
+    })
+
+    it('reruns migrations after a refresh fails', async () => {
+      mockSheets.loadSnapshot.mockRejectedValueOnce(new Error('Missing column'))
+      const { result } = await renderDataHook()
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await result.current.refreshAll()
+      })
+
+      expect(mockSetup.runMigrations).toHaveBeenCalledTimes(2)
+      expect(result.current.dataReady).toBe(true)
+    })
+
+    it('applies only the latest-started refresh when responses arrive out of order', async () => {
+      let resolveInitial: (snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => void = () => {}
+      let resolveLatest: (snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => void = () => {}
+      mockSheets.loadSnapshot
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveInitial = resolve }))
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveLatest = resolve }))
+      const { result } = renderHook(() => useData(), { wrapper })
+      await waitFor(() => expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(1))
+
+      await act(async () => {
+        void result.current.refreshAll()
+      })
+      await waitFor(() => expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(2))
+      expect(result.current.dataReady).toBe(false)
+      await act(async () => {
+        await expect(result.current.addClient({ nom: 'Blocked', email: '' })).rejects.toThrow(
+          'Les données ne sont pas complètement chargées. Rafraîchissez avant de modifier.'
+        )
+      })
+      expect(mockSheets.addClient).not.toHaveBeenCalled()
+
+      const latestSnapshot = {
+        clients: [{ nom: 'Latest', email: '' }],
+        typesPrestations: [],
+        prestations: [],
+        paiements: [],
+        depenses: [],
+        sheets: {} as Awaited<ReturnType<typeof sheetsService.loadSnapshot>>['sheets'],
+      }
+      await act(async () => {
+        resolveLatest(latestSnapshot)
+      })
+      await waitFor(() => expect(result.current.clients).toEqual(latestSnapshot.clients))
+
+      await act(async () => {
+        resolveInitial({
+          ...latestSnapshot,
+          clients: [{ nom: 'Stale', email: '' }],
+        })
+      })
+      expect(result.current.clients).toEqual(latestSnapshot.clients)
+    })
+
+    it('fails refresh when migrations fail without loading a snapshot', async () => {
+      mockSetup.runMigrations.mockRejectedValue(new Error('migration broken'))
+      const { result } = await renderDataHook()
+      expect(result.current.dataReady).toBe(false)
+      expect(result.current.error).toBe('Mise à jour de la base impossible : migration broken')
+      expect(mockSheets.loadSnapshot).not.toHaveBeenCalled()
+      await act(async () => {
+        await expect(result.current.refreshAll()).rejects.toThrow(
+          'Mise à jour de la base impossible : migration broken'
+        )
+      })
+    })
+
+    it('blocks refresh for a schema version newer than the application', async () => {
+      mockSetup.getSchemaVersion.mockResolvedValueOnce(6)
+      const { result } = await renderDataHook()
+      expect(result.current.dataReady).toBe(false)
+      expect(result.current.error).toBe(
+        "La base a été mise à jour par une version plus récente de JiCompta. Rechargez la page pour mettre à jour l'application."
+      )
+      expect(mockSheets.loadSnapshot).not.toHaveBeenCalled()
     })
   })
 

@@ -170,6 +170,7 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
   const spreadsheet = await sheetsRequest('', 'POST', {
     properties: {
       title: 'Compta',
+      locale: 'fr_FR',
     },
     sheets: [
       {
@@ -656,19 +657,15 @@ async function ensureMetaSheet(spreadsheetId: string): Promise<void> {
 /**
  * Read the current schema version from the _Meta sheet.
  */
-async function getSchemaVersion(spreadsheetId: string): Promise<number> {
-  try {
-    const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A2:B')}`);
-    const rows = response.values || [];
-    for (const row of rows) {
-      if (String(row[0]).trim().toLowerCase() === 'schema_version') {
-        return parseInt(String(row[1] || '0'), 10) || 0;
-      }
+export async function getSchemaVersion(spreadsheetId: string): Promise<number> {
+  const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B')}`);
+  const rows = response.values || [];
+  for (const row of rows) {
+    if (String(row[0]).trim().toLowerCase() === 'schema_version') {
+      return parseInt(String(row[1] || '0'), 10) || 0;
     }
-    return 0;
-  } catch {
-    return 0;
   }
+  return 0;
 }
 
 /**

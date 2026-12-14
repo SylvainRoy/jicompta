@@ -21,6 +21,7 @@ const BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
 
 type Cell = string | number | boolean
 type Grid = Cell[][]
+type FailureStatus = number | 'network'
 
 interface ParsedRange {
   title: string
@@ -71,6 +72,8 @@ export class SheetsEmulator {
   private sheetIds: Record<string, number> = {}
   private nextSheetId = 1
   private appendColShift = 0
+  private failures: { match: string; status: FailureStatus; remaining: number }[] = []
+  private delays: { match: string; ms: number }[] = []
   appendCalls: { title: string; rowIndex: number; values: Cell[] }[] = []
   batchUpdateCalls: { requests?: unknown[] }[] = []
 
@@ -81,6 +84,14 @@ export class SheetsEmulator {
    */
   setAppendColumnShift(n: number): void {
     this.appendColShift = n
+  }
+
+  failNext(match: string, status: FailureStatus, times = 1): void {
+    this.failures.push({ match, status, remaining: times })
+  }
+
+  delayNext(match: string, ms: number): void {
+    this.delays.push({ match, ms })
   }
 
   /** Seed a sheet with a header row + data rows. */
@@ -109,6 +120,38 @@ export class SheetsEmulator {
     // Mimic real API: drop trailing fully-empty rows.
     while (slice.length && isRowEmpty(slice[slice.length - 1])) slice.pop()
     return slice
+  }
+
+  private render(values: Cell[][], request: Request): Cell[][] {
+    const url = new URL(request.url)
+    if (url.searchParams.get('valueRenderOption') === 'UNFORMATTED_VALUE') return values
+    return values.map((row) =>
+      row.map((value) =>
+        typeof value === 'number' ? value.toLocaleString('fr-FR') : value
+      )
+    )
+  }
+
+  private async intercept(request: Request): Promise<Response | null> {
+    const url = request.url
+    const failureIndex = this.failures.findIndex((failure) => url.includes(failure.match))
+    if (failureIndex >= 0) {
+      const failure = this.failures[failureIndex]
+      failure.remaining--
+      if (failure.remaining === 0) this.failures.splice(failureIndex, 1)
+      if (failure.status === 'network') return HttpResponse.error()
+      return HttpResponse.json(
+        { error: { code: failure.status, message: `Injected ${failure.status} failure` } },
+        { status: failure.status }
+      )
+    }
+
+    const delayIndex = this.delays.findIndex((delay) => url.includes(delay.match))
+    if (delayIndex >= 0) {
+      const [{ ms }] = this.delays.splice(delayIndex, 1)
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    }
+    return null
   }
 
   private put(range: ParsedRange, values: Cell[][]): void {
@@ -153,15 +196,31 @@ export class SheetsEmulator {
     const decode = (req: Request) => decodeURIComponent(new URL(req.url).pathname)
 
     return [
+      // values.batchGet
+      http.get(/\/v4\/spreadsheets\/[^/]+\/values:batchGet$/, async ({ request }) => {
+        const injected = await this.intercept(request)
+        if (injected) return injected
+        const url = new URL(request.url)
+        const valueRanges = url.searchParams.getAll('ranges').map((range) => ({
+          range,
+          values: this.render(this.get(parseRange(range)), request),
+        }))
+        return HttpResponse.json({ valueRanges })
+      }),
+
       // values.get
-      http.get(`${BASE}/:id/values/:range*`, ({ request }) => {
+      http.get(`${BASE}/:id/values/:range*`, async ({ request }) => {
+        const injected = await this.intercept(request)
+        if (injected) return injected
         const path = decode(request as unknown as Request)
         const range = path.split('/values/')[1]
-        return HttpResponse.json({ values: this.get(parseRange(range)) })
+        return HttpResponse.json({ values: this.render(this.get(parseRange(range)), request) })
       }),
 
       // values.update (PUT)
       http.put(`${BASE}/:id/values/:range*`, async ({ request }) => {
+        const injected = await this.intercept(request)
+        if (injected) return injected
         const path = decode(request as unknown as Request)
         const range = path.split('/values/')[1].split('?')[0]
         const body = (await request.json()) as { values: Cell[][] }
@@ -171,6 +230,8 @@ export class SheetsEmulator {
 
       // POST: either values/<range>:append, values:batchUpdate, or <id>:batchUpdate
       http.post(`${BASE}/:id*`, async ({ request }) => {
+        const injected = await this.intercept(request)
+        if (injected) return injected
         const path = decode(request as unknown as Request)
         const body = (await request.json().catch(() => ({}))) as any
 
@@ -231,7 +292,9 @@ export class SheetsEmulator {
       }),
 
       // spreadsheet metadata (used by migrations)
-      http.get(`${BASE}/:id`, () => {
+      http.get(`${BASE}/:id`, async ({ request }) => {
+        const injected = await this.intercept(request)
+        if (injected) return injected
         return HttpResponse.json({
           spreadsheetId: 'mock-spreadsheet-id',
           sheets: Object.keys(this.grids).map((title) => ({

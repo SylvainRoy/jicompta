@@ -11,6 +11,7 @@ import { MON_COMPTE, MODES_ENCAISSEMENT } from '@/constants';
 import { isValidISODate, getTodayISO, formatDateForDisplay } from '@/utils/dateFormatter';
 import { isValidEmail, isValidSIRET } from '@/utils/validators';
 import { formatCurrency } from '@/utils/currencyFormatter';
+import { amountsEqual, sumAmounts, toCents } from '@/utils/money';
 
 export type AuditSeverity = 'erreur' | 'avertissement';
 
@@ -215,8 +216,8 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     const linked = prestations.filter((p) => p.paiement_id === pmt.reference);
 
     if (linked.length > 0) {
-      const sum = linked.reduce((acc, p) => acc + (Number(p.montant) || 0), 0);
-      if (Math.abs(sum - (Number(pmt.total) || 0)) > 0.005) {
+      const sum = sumAmounts(linked.map((p) => p.montant));
+      if (!amountsEqual(sum, pmt.total)) {
         addIssue(chkCohMontant, erreur(CATEGORIES.COHERENCE, `Paiement ${pmt.reference}: total ${formatCurrency(pmt.total)} différent de la somme des prestations liées ${formatCurrency(sum)}`));
       }
     }
@@ -267,7 +268,9 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     if (!t.nom || !t.nom.trim()) {
       addIssue(chkFmtType, erreur(CATEGORIES.FORMATS, `Type de prestation n°${i + 1}: nom manquant`));
     }
-    if (Number.isNaN(Number(t.montant_suggere)) || Number(t.montant_suggere) < 0) {
+    if (!Number.isFinite(t.montant_suggere)) {
+      addIssue(chkFmtType, erreur(CATEGORIES.FORMATS, `Type de prestation "${t.nom}": montant illisible (${t.montant_suggere})`));
+    } else if (toCents(t.montant_suggere) < 0) {
       addIssue(chkFmtType, avertissement(CATEGORIES.FORMATS, `Type de prestation "${t.nom}": montant suggéré invalide (${t.montant_suggere})`));
     }
   });
@@ -285,7 +288,9 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     if (!p.type_prestation || !p.type_prestation.trim()) {
       addIssue(chkFmtPrestation, erreur(CATEGORIES.FORMATS, `${label}: type de prestation manquant`));
     }
-    if (Number.isNaN(Number(p.montant)) || Number(p.montant) <= 0) {
+    if (!Number.isFinite(p.montant)) {
+      addIssue(chkFmtPrestation, erreur(CATEGORIES.FORMATS, `${label}: montant illisible (${p.montant})`));
+    } else if (toCents(p.montant) <= 0) {
       addIssue(chkFmtPrestation, erreur(CATEGORIES.FORMATS, `${label}: montant invalide (${p.montant})`));
     }
   });
@@ -298,7 +303,9 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     if (!p.client || !p.client.trim()) {
       addIssue(chkFmtPaiement, erreur(CATEGORIES.FORMATS, `${label}: client manquant`));
     }
-    if (Number.isNaN(Number(p.total)) || Number(p.total) <= 0) {
+    if (!Number.isFinite(p.total)) {
+      addIssue(chkFmtPaiement, erreur(CATEGORIES.FORMATS, `${label}: montant illisible (${p.total})`));
+    } else if (toCents(p.total) <= 0) {
       addIssue(chkFmtPaiement, erreur(CATEGORIES.FORMATS, `${label}: total invalide (${p.total})`));
     }
     if (p.date_encaissement) {
@@ -323,7 +330,9 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     if (!d.description || !d.description.trim()) {
       addIssue(chkFmtDepense, erreur(CATEGORIES.FORMATS, `Dépense du ${formatDateForDisplay(d.date)}: description manquante`));
     }
-    if (Number.isNaN(Number(d.montant)) || Number(d.montant) <= 0) {
+    if (!Number.isFinite(d.montant)) {
+      addIssue(chkFmtDepense, erreur(CATEGORIES.FORMATS, `${label}: montant illisible (${d.montant})`));
+    } else if (toCents(d.montant) <= 0) {
       addIssue(chkFmtDepense, erreur(CATEGORIES.FORMATS, `${label}: montant invalide (${d.montant})`));
     }
   });
@@ -334,15 +343,13 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
   const chkCompteSolde = createCheck('compte_solde', CATEGORIES.COMPTES, 'Solde des comptes clients associatifs');
 
   clients.forEach((client) => {
-    const credits = prestations
-      .filter((p) => p.nom_client === client.nom && p.associatif)
-      .reduce((sum, p) => sum + (Number(p.montant) || 0), 0);
-    const debits = depenses
-      .filter((d) => d.compte === client.nom)
-      .reduce((sum, d) => sum + (Number(d.montant) || 0), 0);
-    if (credits > 0 || debits > 0) {
-      const balance = credits - debits;
-      if (balance < -0.005) {
+    const credits = sumAmounts(
+      prestations.filter((p) => p.nom_client === client.nom && p.associatif).map((p) => p.montant)
+    );
+    const debits = sumAmounts(depenses.filter((d) => d.compte === client.nom).map((d) => d.montant));
+    if (toCents(credits) > 0 || toCents(debits) > 0) {
+      const balance = sumAmounts([credits, -debits]);
+      if (toCents(balance) < 0) {
         addIssue(chkCompteSolde, avertissement(CATEGORIES.COMPTES, `Compte "${client.nom}": solde négatif (${formatCurrency(balance)})`));
       }
     }
@@ -946,4 +953,3 @@ export function openAuditReportInNewTab(report: AuditReport, repoName: string = 
     win.document.close();
   }
 }
-

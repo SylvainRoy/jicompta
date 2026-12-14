@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
-import { STORAGE_KEYS } from '@/constants'
+import { API_LIMITS, STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockSheetsRows } from '../../mocks/data'
 import {
   getClients,
@@ -21,6 +21,9 @@ import {
   logAudit,
   runDatabaseAudit,
   clearColumnMapCache,
+  loadSnapshot,
+  columnLetter,
+  setRetryBaseDelay,
 } from '@/services/googleSheets'
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
@@ -39,27 +42,54 @@ function sheetsValuesResponse(headers: string[], rows: string[][]) {
   return { values: [headers, ...rows] }
 }
 
-/** Dispatch GET /values/<encoded-range> to the correct mock data by sheet tab name */
-function sheetsGetHandler(overrides?: Record<string, () => ReturnType<typeof HttpResponse.json>>) {
-  return http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
-    const url = new URL(request.url)
-    const path = decodeURIComponent(url.pathname)
-
-    for (const [tab, data] of Object.entries({
-      Clients: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.clients.headers, mockSheetsRows.clients.rows)),
-      TypeDePrestation: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.typesPrestations.headers, mockSheetsRows.typesPrestations.rows)),
-      Prestation: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.prestations.headers, mockSheetsRows.prestations.rows)),
-      Paiement: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.paiements.headers, mockSheetsRows.paiements.rows)),
-      Depense: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.depenses.headers, mockSheetsRows.depenses.rows)),
-      ...overrides,
-    })) {
-      if (path.includes(`/values/${tab}`)) {
-        return data()
-      }
-    }
-
-    return new HttpResponse(null, { status: 404 })
+function defaultBatchGetResponse() {
+  return HttpResponse.json({
+    valueRanges: [
+      mockSheetsRows.clients,
+      mockSheetsRows.typesPrestations,
+      mockSheetsRows.prestations,
+      mockSheetsRows.paiements,
+      mockSheetsRows.depenses,
+    ].map(({ headers, rows }) => ({ values: [headers, ...rows] })),
   })
+}
+
+/** Dispatch range reads and batch reads to the correct mock data by sheet tab name */
+function sheetsGetHandlers(overrides?: Record<string, () => ReturnType<typeof HttpResponse.json>>) {
+  const dataByTab: Record<string, () => Response> = {
+    Clients: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.clients.headers, mockSheetsRows.clients.rows)),
+    TypeDePrestation: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.typesPrestations.headers, mockSheetsRows.typesPrestations.rows)),
+    Prestation: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.prestations.headers, mockSheetsRows.prestations.rows)),
+    Paiement: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.paiements.headers, mockSheetsRows.paiements.rows)),
+    Depense: () => HttpResponse.json(sheetsValuesResponse(mockSheetsRows.depenses.headers, mockSheetsRows.depenses.rows)),
+    ...overrides,
+  }
+  const responseForTab = (tab: string) => {
+    const data = dataByTab[tab]
+    return data ? data() : new HttpResponse(null, { status: 404 })
+  }
+
+  return [
+    http.get(/\/v4\/spreadsheets\/[^/]+\/values:batchGet$/, async ({ request }) => {
+      const ranges = new URL(request.url).searchParams.getAll('ranges')
+      const valueRanges = []
+      for (const range of ranges) {
+        const tab = decodeURIComponent(range).split('!')[0]
+        const response = await responseForTab(tab)
+        if (!response.ok) return response
+        const body = await response.json() as { values?: string[][] }
+        valueRanges.push({ range, values: body.values })
+      }
+      return HttpResponse.json({ valueRanges })
+    }),
+    http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
+      const path = decodeURIComponent(new URL(request.url).pathname)
+      for (const tab of ['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense']) {
+        if (path.includes(`/values/${tab}`)) return responseForTab(tab)
+      }
+      return new HttpResponse(null, { status: 404 })
+    }),
+  ]
 }
 
 describe('googleSheets service', () => {
@@ -67,7 +97,12 @@ describe('googleSheets service', () => {
     clearColumnMapCache()
     seedAuthAndConfig()
     // Override default handlers with range-aware handler
-    server.use(sheetsGetHandler())
+    server.use(...sheetsGetHandlers())
+    setRetryBaseDelay(0)
+  })
+
+  afterEach(() => {
+    setRetryBaseDelay(API_LIMITS.RETRY_DELAY)
   })
 
   // ==================== GET operations ====================
@@ -85,7 +120,7 @@ describe('googleSheets service', () => {
     })
 
     it('skips empty rows', async () => {
-      server.use(sheetsGetHandler({
+      server.use(...sheetsGetHandlers({
         Clients: () => HttpResponse.json(sheetsValuesResponse(
           mockSheetsRows.clients.headers,
           [['', '', '', '', ''], ...mockSheetsRows.clients.rows]
@@ -98,7 +133,7 @@ describe('googleSheets service', () => {
     })
 
     it('returns empty array with error on API failure', async () => {
-      server.use(sheetsGetHandler({
+      server.use(...sheetsGetHandlers({
         Clients: () => { throw HttpResponse.json({ error: { message: 'Server error' } }, { status: 500 }) },
       }))
       clearColumnMapCache()
@@ -110,7 +145,7 @@ describe('googleSheets service', () => {
     })
 
     it('handles empty sheet (no data rows)', async () => {
-      server.use(sheetsGetHandler({
+      server.use(...sheetsGetHandlers({
         Clients: () => HttpResponse.json({ values: [mockSheetsRows.clients.headers] }),
       }))
       clearColumnMapCache()
@@ -177,6 +212,114 @@ describe('googleSheets service', () => {
     })
   })
 
+  describe('loadSnapshot', () => {
+    it('reads all five sheets in one unformatted batch request', async () => {
+      let calls = 0
+      let requestUrl: URL | undefined
+      server.use(
+        http.get(/\/v4\/spreadsheets\/[^/]+\/values:batchGet$/, ({ request }) => {
+          calls++
+          requestUrl = new URL(request.url)
+          return defaultBatchGetResponse()
+        })
+      )
+
+      await loadSnapshot()
+
+      expect(calls).toBe(1)
+      expect(requestUrl?.searchParams.getAll('ranges')).toEqual([
+        'Clients',
+        'TypeDePrestation',
+        'Prestation',
+        'Paiement',
+        'Depense',
+      ])
+      expect(requestUrl?.searchParams.get('valueRenderOption')).toBe('UNFORMATTED_VALUE')
+      expect(requestUrl?.searchParams.get('dateTimeRenderOption')).toBe('FORMATTED_STRING')
+    })
+
+    it('round-trips decimal amounts without locale-dependent parsing', async () => {
+      const prestations = mockSheetsRows.prestations.rows.map((row) => [...row])
+      prestations[0][3] = '45.5'
+      server.use(...sheetsGetHandlers({
+        Prestation: () => HttpResponse.json(
+          sheetsValuesResponse(mockSheetsRows.prestations.headers, prestations)
+        ),
+      }))
+
+      const snapshot = await loadSnapshot()
+      expect(snapshot.prestations[0].montant).toBe(45.5)
+    })
+
+    it('rejects snapshots with a missing required header', async () => {
+      server.use(...sheetsGetHandlers({
+        Clients: () => HttpResponse.json(
+          sheetsValuesResponse(['email', 'telephone', 'adresse', 'numero_siret'], [])
+        ),
+      }))
+
+      await expect(loadSnapshot()).rejects.toThrow(
+        'Colonne "nom" manquante dans la feuille "Clients"'
+      )
+    })
+
+    it('strictly parses French amount strings and exposes malformed values to the audit', async () => {
+      const types = mockSheetsRows.typesPrestations.rows.map((row) => [...row])
+      types[0][1] = 'abc'
+      types[1][1] = '45,5'
+      types[2][1] = '1 234,50 €'
+      server.use(...sheetsGetHandlers({
+        TypeDePrestation: () => HttpResponse.json(
+          sheetsValuesResponse(mockSheetsRows.typesPrestations.headers, types)
+        ),
+      }))
+
+      const snapshot = await loadSnapshot()
+      expect(Number.isNaN(snapshot.typesPrestations[0].montant_suggere)).toBe(true)
+      expect(snapshot.typesPrestations[1].montant_suggere).toBe(45.5)
+      expect(snapshot.typesPrestations[2].montant_suggere).toBe(1234.5)
+      const report = await runDatabaseAudit()
+      expect(report.issues.some((issue) => issue.message.includes('montant illisible'))).toBe(true)
+    })
+
+    it('retries one transient 503 and succeeds', async () => {
+      let calls = 0
+      server.use(
+        http.get(/\/v4\/spreadsheets\/[^/]+\/values:batchGet$/, () => {
+          calls++
+          return calls === 1
+            ? new HttpResponse(null, { status: 503 })
+            : defaultBatchGetResponse()
+        })
+      )
+
+      const snapshot = await loadSnapshot()
+      expect(snapshot.clients).toHaveLength(3)
+      expect(calls).toBe(2)
+    })
+
+    it('stops after the configured total attempts and keeps HTTP status', async () => {
+      let calls = 0
+      server.use(
+        http.get(/\/v4\/spreadsheets\/[^/]+\/values:batchGet$/, () => {
+          calls++
+          return new HttpResponse(null, { status: 503 })
+        })
+      )
+
+      await expect(loadSnapshot()).rejects.toMatchObject({ status: 503 })
+      expect(calls).toBe(API_LIMITS.MAX_RETRIES)
+    })
+  })
+
+  describe('columnLetter', () => {
+    it('converts indexes beyond Z using base 26', () => {
+      expect(columnLetter(25)).toBe('Z')
+      expect(columnLetter(26)).toBe('AA')
+      expect(columnLetter(27)).toBe('AB')
+    })
+  })
+
   // ==================== WRITE operations ====================
 
   describe('addClient', () => {
@@ -198,6 +341,21 @@ describe('googleSheets service', () => {
       expect(dataBody.values).toBeDefined()
       expect(dataBody.values[0]).toContain('New Client')
       expect(dataBody.values[0]).toContain('new@test.fr')
+    })
+
+    it('does not retry non-GET requests on server errors', async () => {
+      let calls = 0
+      server.use(
+        http.put(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          calls++
+          return new HttpResponse(null, { status: 503 })
+        })
+      )
+
+      await expect(addClient({ nom: 'New Client', email: 'new@test.fr' })).rejects.toMatchObject({
+        status: 503,
+      })
+      expect(calls).toBe(1)
     })
   })
 
@@ -532,7 +690,7 @@ describe('googleSheets service', () => {
 
     it('throws when one sheet cannot be read', async () => {
       server.use(
-        sheetsGetHandler({
+        ...sheetsGetHandlers({
           Depense: () => new HttpResponse(null, { status: 500 }),
         })
       )
@@ -554,7 +712,7 @@ describe('googleSheets service', () => {
 
     it('checks facture and reçu links and adds a Fichiers category', async () => {
       server.use(
-        sheetsGetHandler({
+        ...sheetsGetHandlers({
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
@@ -602,7 +760,7 @@ describe('googleSheets service', () => {
 
     it('reports a file name carrying another paiement reference', async () => {
       server.use(
-        sheetsGetHandler({
+        ...sheetsGetHandlers({
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
@@ -640,7 +798,7 @@ describe('googleSheets service', () => {
 
     it('warns about repository files not linked from any paiement', async () => {
       server.use(
-        sheetsGetHandler({
+        ...sheetsGetHandlers({
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
@@ -689,7 +847,7 @@ describe('googleSheets service', () => {
 
     it('warns when a linked file sits in the wrong year folder', async () => {
       server.use(
-        sheetsGetHandler({
+        ...sheetsGetHandlers({
           Paiement: () =>
             HttpResponse.json(
               sheetsValuesResponse(
