@@ -130,6 +130,9 @@ function samePersistedValue(field: string, left: unknown, right: unknown): boole
     };
     const leftCents = toAmountCents(left);
     const rightCents = toAmountCents(right);
+    if (!Number.isFinite(leftCents) && !Number.isFinite(rightCents)) {
+      return String(left ?? '').trim() === String(right ?? '').trim();
+    }
     return Number.isFinite(leftCents) && leftCents === rightCents;
   }
   if (BOOLEAN_FIELDS.has(field)) {

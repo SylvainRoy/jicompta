@@ -562,6 +562,20 @@ describe('atomic transactions', () => {
     expect(emulator.batchUpdateCalls).toHaveLength(2);
   });
 
+  it('repairs a prestation when its unreadable amount is unchanged in the fresh snapshot', async () => {
+    resetSheets({
+      prestations: [
+        ['2026-04-08', 'Client A', 'Conseil', 'NaN', '', false, '', 'prestation-a'],
+      ],
+    });
+    const original = (await loadSnapshot({ forWrite: true })).prestations[0];
+
+    await updatePrestation(original, { ...original, montant: 125 }, false);
+
+    expect(emulator.raw('Prestation')[1][3]).toBe(125);
+    expect(emulator.batchUpdateCalls).toHaveLength(1);
+  });
+
   it('self-heals a missing ID while safely targeting the legacy row by its original row number', async () => {
     clearColumnMapCache();
     emulator = new SheetsEmulator();
