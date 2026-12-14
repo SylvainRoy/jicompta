@@ -340,4 +340,35 @@ describe('safe backup restore', () => {
     expect(emulator.raw('_Meta').find((row) => row[0] === 'schema_version')?.[1]).toBe('6');
     expect(getBackupCopies()).toBe(2);
   });
+
+  it('previews and restores pre-v3 backups with later columns before migrating them', async () => {
+    const source = backupSheets(true);
+    source._Meta[1][1] = '2';
+    source.Prestation[0] = source.Prestation[0].filter((header) => header !== 'notes');
+    source.Prestation[1] = source.Prestation[1].filter((_, index) => index !== 6);
+    source.Paiement[0] = source.Paiement[0].filter((header) => header !== 'notes');
+    source.Paiement[1] = source.Paiement[1].filter((_, index) => index !== 7);
+    getBackupCopies = installEmulator(emulator, source);
+
+    const preview = await previewBackup(BACKUP_ID);
+    expect(preview.report.issues.some(
+      (issue) => issue.message.includes('Prestation: en-tête requis "notes" manquant')
+    )).toBe(true);
+    expect(preview.report.issues.some(
+      (issue) => issue.message.includes('Prestation: en-tête requis "id" manquant')
+    )).toBe(true);
+
+    await restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId);
+
+    expect(emulator.raw('Prestation')[0]).toEqual(source.Prestation[0]);
+    expect(emulator.raw('Prestation')[1]).toEqual(source.Prestation[1]);
+    expect(emulator.raw('Paiement')[0]).toEqual(source.Paiement[0]);
+    expect(emulator.raw('_Meta').find((row) => row[0] === 'schema_version')?.[1]).toBe('2');
+
+    await runMigrations(mockConfig.spreadsheetId);
+
+    expect(emulator.raw('Prestation')[0].filter(Boolean)).toEqual(PRESTATION_HEADERS);
+    expect(emulator.raw('Paiement')[0].filter(Boolean)).toEqual(PAIEMENT_HEADERS);
+    expect(emulator.raw('Prestation')[1][7]).toBeTruthy();
+  });
 });

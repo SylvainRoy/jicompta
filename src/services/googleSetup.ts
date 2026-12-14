@@ -1285,6 +1285,7 @@ async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
   const snapshot = parseSnapshotValues(valuesByTab, {
     cacheColumnMaps: false,
     allowMissingSheets: true,
+    allowMissingColumns: true,
   });
   const metaSheet = rawSnapshotSheet(rangesByTitle.get('_Meta'), ['key', 'value']);
   const metaKeyColumn = metaSheet.columns.key;

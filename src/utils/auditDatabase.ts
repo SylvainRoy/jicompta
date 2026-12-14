@@ -454,6 +454,11 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       CATEGORIES.FORMATS,
       'Les en-têtes sont reconnus'
     );
+    const chkRawMissingHeaders = createCheck(
+      'raw_missing_headers',
+      CATEGORIES.FORMATS,
+      'Les en-têtes requis sont présents'
+    );
     const chkRawSchemaVersion = createCheck(
       'raw_schema_version',
       CATEGORIES.FORMATS,
@@ -513,6 +518,23 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
           );
         }
       });
+      if (sheetName in raw.sheets) {
+        const requiredHeaders = [
+          ...(REQUIRED_COLUMNS[sheetName as keyof typeof REQUIRED_COLUMNS] || []),
+          'id',
+        ];
+        requiredHeaders.forEach((header) => {
+          if (!seenHeaders.has(header)) {
+            addIssue(
+              chkRawMissingHeaders,
+              avertissement(
+                CATEGORIES.FORMATS,
+                `${sheetName}: en-tête requis "${header}" manquant`
+              )
+            );
+          }
+        });
+      }
 
       for (const field of amountColumns[sheetName] || []) {
         const column = sheet.columns[field];
@@ -639,6 +661,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       chkRawPaymentReference,
       chkRawDuplicateHeaders,
       chkRawUnknownHeaders,
+      chkRawMissingHeaders,
       chkRawSchemaVersion,
       chkRawJournalAdds,
       chkRawPaymentCounter
