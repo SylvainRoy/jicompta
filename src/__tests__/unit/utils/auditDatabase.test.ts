@@ -354,6 +354,20 @@ describe('auditDatabase', () => {
       });
     });
 
+    it('provides non-empty descriptions and unique ids when all check groups are enabled', () => {
+      const report = auditDatabaseReport(baseData(), {
+        raw: rawAuditSnapshot(),
+        fichiers: [],
+        inventaire: { files: [], missingFolders: [], folders: {} },
+      });
+      const checks = report.categories.flatMap((category) => category.checks);
+      const ids = checks.map((check) => check.id);
+
+      expect(checks).toHaveLength(36);
+      expect(new Set(ids).size).toBe(ids.length);
+      checks.forEach((check) => expect(check.description.trim()).not.toBe(''));
+    });
+
     it('identifies failing checks and categorizes them correctly in the report', () => {
       const data = baseData();
       // Introduce an invalid client reference and a duplicate client name
@@ -838,5 +852,36 @@ describe('generateAuditHTML', () => {
     expect(html).not.toContain('<img src=x')
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
     expect(html).toContain('Dépôt &lt;b&gt;x&lt;/b&gt;')
+  })
+
+  it('shows descriptions before issues only for checks that are not successful', () => {
+    const data = baseData()
+    data.prestations[0].type_prestation = 'Inconnu'
+    const failingReport = auditDatabaseReport(data)
+    const checks = failingReport.categories.flatMap((category) => category.checks)
+    const failingCheck = checks.find((check) => check.id === 'ref_type')!
+    const passingCheck = checks.find((check) => check.id === 'fmt_client')!
+    const html = generateAuditHTML(failingReport)
+    const descriptionIndex = html.indexOf(failingCheck.description.replaceAll("'", '&#039;'))
+    const issueIndex = html.indexOf('Inconnu')
+
+    expect(failingCheck.status).toBe('erreur')
+    expect(descriptionIndex).toBeGreaterThanOrEqual(0)
+    expect(issueIndex).toBeGreaterThan(descriptionIndex)
+    expect(html).not.toContain(passingCheck.description.replaceAll("'", '&#039;'))
+  })
+
+  it('escapes check descriptions before adding them to the HTML report', () => {
+    const description = '<img src=x onerror=alert(1)>'
+    const categories = report.categories.map((category) => ({
+      ...category,
+      checks: category.checks.map((check) =>
+        check.id === 'fmt_client' ? { ...check, description } : check
+      ),
+    }))
+    const html = generateAuditHTML({ ...report, categories })
+
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    expect(html).not.toContain('<img src=x onerror=alert(1)>')
   })
 })
