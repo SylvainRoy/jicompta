@@ -327,7 +327,7 @@ describe('rename confirmation', () => {
     expect(screen.getByText('Modifier le client')).toBeInTheDocument()
   })
 
-  it('calls updateClient with the freshly resolved index on confirm', async () => {
+  it('calls updateClient with the original entity on confirm', async () => {
     const updateClient = vi.fn().mockResolvedValue(undefined)
     const user = userEvent.setup()
     await renameFirstClient(user, updateClient)
@@ -336,7 +336,7 @@ describe('rename confirmation', () => {
 
     expect(updateClient).toHaveBeenCalledTimes(1)
     expect(updateClient).toHaveBeenCalledWith(
-      2, // Association Locale's index in the original array
+      mockClients[2],
       expect.objectContaining({ nom: 'Nouvelle Association' })
     )
     expect(screen.queryByText('Modifier le client')).not.toBeInTheDocument()

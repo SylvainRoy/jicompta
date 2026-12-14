@@ -33,14 +33,8 @@ export default function Depenses() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterCompte, setFilterCompte] = useState<string>('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editingDepense, setEditingDepense] = useState<{
-    depense: Depense;
-    index: number;
-  } | null>(null);
-  const [deletingDepense, setDeletingDepense] = useState<{
-    depense: Depense;
-    index: number;
-  } | null>(null);
+  const [editingDepense, setEditingDepense] = useState<Depense | null>(null);
+  const [deletingDepense, setDeletingDepense] = useState<Depense | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const { sortConfig, toggleSort } = useSortConfig<string>('date', 'desc');
 
@@ -87,7 +81,7 @@ export default function Depenses() {
 
   const handleEdit = async (depense: Depense) => {
     if (editingDepense) {
-      await updateDepense(editingDepense.index, depense);
+      await updateDepense(editingDepense, depense);
       setEditingDepense(null);
     }
   };
@@ -97,7 +91,7 @@ export default function Depenses() {
 
     setIsDeleting(true);
     try {
-      await deleteDepense(deletingDepense.index);
+      await deleteDepense(deletingDepense);
       setDeletingDepense(null);
     } catch (error) {
       // Error is handled by DataContext
@@ -216,7 +210,7 @@ export default function Depenses() {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                 </svg>
                               ),
-                              onClick: () => setEditingDepense({ depense, index: originalIndex }),
+                              onClick: () => setEditingDepense(depense),
                             },
                             {
                               label: 'Supprimer',
@@ -226,7 +220,7 @@ export default function Depenses() {
                                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                 </svg>
                               ),
-                              onClick: () => setDeletingDepense({ depense, index: originalIndex }),
+                              onClick: () => setDeletingDepense(depense),
                             },
                           ]}
                         />
@@ -255,8 +249,8 @@ export default function Depenses() {
               <DepenseCard
                 key={index}
                 depense={depense}
-                onEdit={() => setEditingDepense({ depense, index: originalIndex })}
-                onDelete={() => setDeletingDepense({ depense, index: originalIndex })}
+                onEdit={() => setEditingDepense(depense)}
+                onDelete={() => setDeletingDepense(depense)}
               />
             );
           })
@@ -283,7 +277,7 @@ export default function Depenses() {
       >
         {editingDepense && (
           <DepenseForm
-            depense={editingDepense.depense}
+            depense={editingDepense}
             onSubmit={handleEdit}
             onCancel={() => setEditingDepense(null)}
           />
@@ -304,19 +298,19 @@ export default function Depenses() {
             <div className="bg-gray-50 rounded-lg p-4 mb-6">
               <p className="text-sm text-gray-600">
                 <span className="font-medium">Date:</span>{' '}
-                {formatDateForDisplay(deletingDepense.depense.date)}
+                {formatDateForDisplay(deletingDepense.date)}
               </p>
               <p className="text-sm text-gray-600">
                 <span className="font-medium">Compte:</span>{' '}
-                {deletingDepense.depense.compte}
+                {deletingDepense.compte}
               </p>
               <p className="text-sm text-gray-600">
                 <span className="font-medium">Description:</span>{' '}
-                {deletingDepense.depense.description}
+                {deletingDepense.description}
               </p>
               <p className="text-sm text-gray-600">
                 <span className="font-medium">Montant:</span>{' '}
-                {formatCurrency(deletingDepense.depense.montant)}
+                {formatCurrency(deletingDepense.montant)}
               </p>
             </div>
           )}

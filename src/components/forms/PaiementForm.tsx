@@ -16,8 +16,14 @@ import { sumAmounts } from '@/utils/money';
 interface PaiementFormProps {
   paiement?: Paiement;
   prestations: Prestation[];
-  onSubmit: (paiement: Paiement, prestationRowNumbers: number[]) => Promise<void>;
+  onSubmit: (paiement: Paiement, prestations: Prestation[]) => Promise<void>;
   onCancel: () => void;
+}
+
+function prestationKey(prestation: Prestation): string | undefined {
+  if (prestation.id) return `id:${prestation.id}`;
+  if (prestation._rowNumber !== undefined) return `row:${prestation._rowNumber}`;
+  return undefined;
 }
 
 const MODES_ENCAISSEMENT: ModeEncaissement[] = [
@@ -36,14 +42,15 @@ export default function PaiementForm({
 }: PaiementFormProps) {
   // Filter unpaid prestations grouped by client
   const unpaidPrestationsByClient = useMemo(() => {
-    const grouped: Record<string, { prestation: Prestation; rowNumber: number }[]> = {};
+    const grouped: Record<string, { prestation: Prestation; key: string }[]> = {};
 
     prestations.forEach((p) => {
-      if (!p.paiement_id && !p.associatif && p._rowNumber !== undefined) {
+      const key = prestationKey(p);
+      if (!p.paiement_id && !p.associatif && key) {
         if (!grouped[p.nom_client]) {
           grouped[p.nom_client] = [];
         }
-        grouped[p.nom_client].push({ prestation: p, rowNumber: p._rowNumber });
+        grouped[p.nom_client].push({ prestation: p, key });
       }
     });
 
@@ -51,7 +58,7 @@ export default function PaiementForm({
   }, [prestations]);
 
   const [selectedClient, setSelectedClient] = useState<string>('');
-  const [selectedPrestationRows, setSelectedPrestationRows] = useState<number[]>([]);
+  const [selectedPrestationKeys, setSelectedPrestationKeys] = useState<string[]>([]);
   const [formData, setFormData] = useState<{
     mode_encaissement: ModeEncaissement | '';
     date_encaissement: string;
@@ -70,38 +77,37 @@ export default function PaiementForm({
   }>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Selected rows that are still unpaid for the selected client (a data refresh
-  // may have paid or removed some of them)
-  const validSelectedRows = useMemo(() => {
+  const validSelectedPrestations = useMemo(() => {
     const available = new Set(
-      (unpaidPrestationsByClient[selectedClient] || []).map((e) => e.rowNumber)
+      (unpaidPrestationsByClient[selectedClient] || []).map((entry) => entry.key)
     );
-    return selectedPrestationRows.filter((rn) => available.has(rn));
-  }, [selectedPrestationRows, unpaidPrestationsByClient, selectedClient]);
-
-  // Calculate total
-  const total = useMemo(() => {
     const entries = unpaidPrestationsByClient[selectedClient] || [];
-    return sumAmounts(validSelectedRows.map((rowNumber) => {
-      const entry = entries.find((e) => e.rowNumber === rowNumber);
-      return entry?.prestation.montant ?? 0;
-    }));
-  }, [validSelectedRows, unpaidPrestationsByClient, selectedClient]);
+    return selectedPrestationKeys
+      .filter((key) => available.has(key))
+      .map((key) => entries.find((entry) => entry.key === key)?.prestation)
+      .filter((prestation): prestation is Prestation => !!prestation);
+  }, [selectedPrestationKeys, unpaidPrestationsByClient, selectedClient]);
+
+  const total = useMemo(() => {
+    return sumAmounts(validSelectedPrestations.map((prestation) => prestation.montant));
+  }, [validSelectedPrestations]);
+  const displayedTotal = paiement?.total ?? total;
+  const totalIsReadable = Number.isFinite(displayedTotal);
 
   const handleClientChange = (client: string) => {
     setSelectedClient(client);
-    setSelectedPrestationRows([]);
+    setSelectedPrestationKeys([]);
     if (errors.client) {
       setErrors((prev) => ({ ...prev, client: undefined }));
     }
   };
 
-  const handlePrestationToggle = (rowNumber: number) => {
-    setSelectedPrestationRows((prev) => {
-      if (prev.includes(rowNumber)) {
-        return prev.filter((rn) => rn !== rowNumber);
+  const handlePrestationToggle = (key: string) => {
+    setSelectedPrestationKeys((prev) => {
+      if (prev.includes(key)) {
+        return prev.filter((item) => item !== key);
       } else {
-        return [...prev, rowNumber];
+        return [...prev, key];
       }
     });
     if (errors.prestations) {
@@ -118,13 +124,13 @@ export default function PaiementForm({
         newErrors.client = 'Sélectionnez un client';
       }
 
-      if (validSelectedRows.length === 0) {
+      if (validSelectedPrestations.length === 0) {
         newErrors.prestations = 'Sélectionnez au moins une prestation';
       }
     }
 
     setErrors(newErrors);
-    return Object.keys(newErrors).length === 0;
+    return Object.keys(newErrors).length === 0 && totalIsReadable;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -148,7 +154,7 @@ export default function PaiementForm({
         notes: formData.notes.trim() || undefined,
       };
 
-      await onSubmit(paiementData, validSelectedRows);
+      await onSubmit(paiementData, validSelectedPrestations);
     } catch (error) {
       console.error('Form submission error:', error);
     } finally {
@@ -234,15 +240,17 @@ export default function PaiementForm({
                 Prestations à inclure <span className="text-red-500">*</span>
               </label>
               <div className="border border-gray-300 rounded-lg p-3 space-y-2 max-h-64 overflow-y-auto">
-                {unpaidPrestationsByClient[selectedClient].map(({ prestation, rowNumber }) => (
+                {unpaidPrestationsByClient[selectedClient].map(({ prestation, key }) => (
                   <label
-                    key={rowNumber}
+                    key={key}
                     className="flex items-start gap-3 p-2 hover:bg-gray-50 rounded cursor-pointer"
                   >
                     <input
                       type="checkbox"
-                      checked={validSelectedRows.includes(rowNumber)}
-                      onChange={() => handlePrestationToggle(rowNumber)}
+                      checked={validSelectedPrestations.some(
+                        (selected) => prestationKey(selected) === key
+                      )}
+                      onChange={() => handlePrestationToggle(key)}
                       disabled={isSubmitting}
                       className="mt-1 w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
                     />
@@ -273,19 +281,22 @@ export default function PaiementForm({
       )}
 
       {/* Total */}
-      {(paiement || validSelectedRows.length > 0) && (
+      {(paiement || validSelectedPrestations.length > 0) && (
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
           <div className="flex justify-between items-center">
             <span className="text-sm font-medium text-gray-700">Total du paiement:</span>
             <span className="text-2xl font-bold text-blue-600">
-              {formatCurrency(paiement?.total ?? total)}
+              {totalIsReadable ? formatCurrency(displayedTotal) : 'Montant illisible'}
             </span>
           </div>
+          {!totalIsReadable && (
+            <p className="mt-2 text-sm text-red-600" role="alert">Montant illisible</p>
+          )}
         </div>
       )}
 
       {/* Encaissement Section (Optional) */}
-      {(paiement || validSelectedRows.length > 0) && (
+      {(paiement || validSelectedPrestations.length > 0) && (
         <div className="border-t pt-4">
           <h3 className="text-sm font-medium text-gray-700 mb-3">
             Encaissement (optionnel)
@@ -333,7 +344,7 @@ export default function PaiementForm({
       )}
 
       {/* Notes */}
-      {(paiement || validSelectedRows.length > 0) && (
+      {(paiement || validSelectedPrestations.length > 0) && (
         <div>
           <label htmlFor="notes" className="block text-sm font-medium text-gray-700 mb-1">
             Notes
@@ -355,7 +366,7 @@ export default function PaiementForm({
       )}
 
       <div className="flex gap-3 pt-4">
-        <Button type="submit" variant="primary" disabled={isSubmitting} fullWidth>
+      <Button type="submit" variant="primary" disabled={isSubmitting || !totalIsReadable} fullWidth>
           {isSubmitting ? 'Création...' : paiement ? 'Mettre à jour' : 'Créer le paiement'}
         </Button>
         <Button type="button" variant="secondary" onClick={onCancel} disabled={isSubmitting}>

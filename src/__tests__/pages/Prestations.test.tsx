@@ -439,15 +439,15 @@ describe('Prestations page', () => {
     // The confirmation button is the last "Supprimer" button in the DOM
     await user.click(screen.getAllByRole('button', { name: 'Supprimer' }).at(-1)!)
 
-    expect(deletePrestation).toHaveBeenCalledWith(1)
+    expect(deletePrestation).toHaveBeenCalledWith(duplicates[1])
 
-    // Same for edit: submit the form and expect the unpaid duplicate's index
+    // Same for edit: submit the form and pass the unpaid duplicate itself
     const modifierButtons = screen.getAllByText('Modifier')
     await user.click(modifierButtons[0])
     // The form submit button is the last "Modifier" button in the DOM
     await user.click(screen.getAllByRole('button', { name: 'Modifier' }).at(-1)!)
 
-    expect(updatePrestation).toHaveBeenCalledWith(1, expect.anything())
+    expect(updatePrestation).toHaveBeenCalledWith(duplicates[1], expect.anything())
   })
 })
 

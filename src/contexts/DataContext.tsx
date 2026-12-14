@@ -6,9 +6,11 @@
 import { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo, useRef } from 'react';
 import type { Client, TypePrestation, Prestation, Paiement, Depense, Compte } from '@/types';
 import * as sheetsService from '@/services/googleSheets';
+import * as mutationsService from '@/services/mutations';
 import * as docsService from '@/services/googleDocs';
 import * as setupService from '@/services/googleSetup';
-import { generatePaiementID, isNameTaken } from '@/utils/validators';
+import { StaleDataError } from '@/services/transaction';
+import { DocumentAlreadyExistsError, type MutationOutcome } from '@/services/mutations';
 import { MON_COMPTE } from '@/constants';
 import { sumAmounts } from '@/utils/money';
 import { useAuth } from './AuthContext';
@@ -32,35 +34,35 @@ interface DataContextValue extends DataState {
   // Clients
   refreshClients: () => Promise<void>;
   addClient: (client: Client) => Promise<void>;
-  updateClient: (index: number, client: Client) => Promise<void>;
-  deleteClient: (index: number) => Promise<void>;
+  updateClient: (original: Client, client: Client) => Promise<void>;
+  deleteClient: (original: Client) => Promise<void>;
   getClientByName: (name: string) => Client | undefined;
 
   // Types Prestations
   refreshTypesPrestations: () => Promise<void>;
   addTypePrestation: (type: TypePrestation) => Promise<void>;
-  updateTypePrestation: (index: number, type: TypePrestation) => Promise<void>;
-  deleteTypePrestation: (index: number) => Promise<void>;
+  updateTypePrestation: (original: TypePrestation, type: TypePrestation) => Promise<void>;
+  deleteTypePrestation: (original: TypePrestation) => Promise<void>;
 
   // Prestations
   refreshPrestations: () => Promise<void>;
   addPrestation: (prestation: Prestation) => Promise<void>;
-  updatePrestation: (index: number, prestation: Prestation) => Promise<void>;
-  deletePrestation: (index: number) => Promise<void>;
+  updatePrestation: (original: Prestation, prestation: Prestation) => Promise<void>;
+  deletePrestation: (original: Prestation) => Promise<void>;
 
   // Paiements
   refreshPaiements: () => Promise<void>;
-  addPaiement: (paiement: Paiement, prestationRowNumbers: number[]) => Promise<void>;
-  updatePaiement: (index: number, paiement: Paiement) => Promise<void>;
-  deletePaiement: (index: number) => Promise<void>;
-  generateFactureForPaiement: (index: number) => Promise<string>;
-  generateRecuForPaiement: (index: number) => Promise<string>;
+  addPaiement: (paiement: Paiement, prestations: Prestation[]) => Promise<void>;
+  updatePaiement: (original: Paiement, paiement: Paiement) => Promise<void>;
+  deletePaiement: (original: Paiement) => Promise<void>;
+  generateFactureForPaiement: (paiement: Paiement) => Promise<string>;
+  generateRecuForPaiement: (paiement: Paiement) => Promise<string>;
 
   // Depenses
   refreshDepenses: () => Promise<void>;
   addDepense: (depense: Depense) => Promise<void>;
-  updateDepense: (index: number, depense: Depense) => Promise<void>;
-  deleteDepense: (index: number) => Promise<void>;
+  updateDepense: (original: Depense, depense: Depense) => Promise<void>;
+  deleteDepense: (original: Depense) => Promise<void>;
 
   // Comptes
   comptes: Compte[];
@@ -83,7 +85,11 @@ interface DataProviderProps {
 export function DataProvider({ children }: DataProviderProps) {
   const { isAuthenticated } = useAuth();
   const { isConfigured, config } = useConfig();
-  const { error: notifyError, success: notifySuccess } = useNotification();
+  const {
+    error: notifyError,
+    success: notifySuccess,
+    warning: notifyWarning,
+  } = useNotification();
   const migrationsRunFor = useRef<string | null>(null);
   const dataReadyRef = useRef(false);
   const [safeMode, setSafeModeState] = useState<boolean>(true);
@@ -237,6 +243,51 @@ export function DataProvider({ children }: DataProviderProps) {
     })();
   }, [notifyError]);
 
+  const applyTransactionSnapshot = useCallback((snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => {
+    refreshGeneration.current += 1;
+    dataReadyRef.current = true;
+    setState((prev) => ({
+      ...prev,
+      clients: snapshot.clients,
+      typesPrestations: snapshot.typesPrestations,
+      prestations: snapshot.prestations,
+      paiements: snapshot.paiements,
+      depenses: snapshot.depenses,
+      isLoading: false,
+      error: null,
+      dataReady: true,
+    }));
+  }, []);
+
+  const executeMutation = useCallback(async <T,>(
+    operation: () => Promise<MutationOutcome<T>>,
+    successMessage: (result: T) => string,
+    afterCommit?: (result: T) => Promise<void>
+  ): Promise<T> => {
+    try {
+      assertDataReady();
+      const outcome = await operation();
+      applyTransactionSnapshot(outcome.snapshot);
+      if (afterCommit) await afterCommit(outcome.result);
+      notifySuccess(successMessage(outcome.result));
+      return outcome.result;
+    } catch (error) {
+      if (error instanceof StaleDataError) await refreshAll().catch(() => {});
+      const message = error instanceof Error ? error.message : 'La modification a échoué.';
+      notifyError(message);
+      throw error;
+    } finally {
+      auditAfterChange();
+    }
+  }, [
+    applyTransactionSnapshot,
+    assertDataReady,
+    auditAfterChange,
+    notifyError,
+    notifySuccess,
+    refreshAll,
+  ]);
+
   // Load all data when authenticated and configured
   useEffect(() => {
     if (isAuthenticated && isConfigured) {
@@ -263,97 +314,31 @@ export function DataProvider({ children }: DataProviderProps) {
   const refreshClients = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addClient = useCallback(async (client: Client) => {
-    try {
-      assertDataReady();
-      if (isNameTaken(client.nom, [MON_COMPTE])) {
-        throw new Error('Ce nom est réservé.');
-      }
-      if (isNameTaken(client.nom, state.clients.map((c) => c.nom))) {
-        throw new Error('Un client portant ce nom existe déjà.');
-      }
-      await sheetsService.addClient(client);
-      await refreshClients();
-      notifySuccess('Client ajouté avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to add client';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.clients, refreshClients, notifyError, notifySuccess, auditAfterChange]);
+    await executeMutation(
+      () => mutationsService.addClient(client, safeModeRef.current),
+      () => 'Client ajouté avec succès'
+    );
+  }, [executeMutation]);
 
-  const updateClient = useCallback(async (index: number, client: Client) => {
-    try {
-      assertDataReady();
-      const existing = state.clients[index];
-      const actualRowNumber = existing?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Client missing _rowNumber metadata');
-      }
+  const updateClient = useCallback(async (original: Client, client: Client) => {
+    const renamed = original.nom.trim() !== client.nom.trim();
+    await executeMutation(
+      () => mutationsService.updateClient(original, client, safeModeRef.current),
+      (counts) => renamed
+        ? `Client renommé : ${counts.prestations} prestation(s), ${counts.paiements} paiement(s), ${counts.depenses} dépense(s) mis à jour`
+        : 'Client modifié avec succès'
+    );
+  }, [executeMutation]);
 
-      if (existing.nom !== client.nom) {
-        if (isNameTaken(client.nom, [MON_COMPTE])) {
-          throw new Error('Ce nom est réservé.');
-        }
-        if (isNameTaken(client.nom, state.clients.filter((c) => c._rowNumber !== existing._rowNumber).map((c) => c.nom))) {
-          throw new Error('Un client portant ce nom existe déjà.');
-        }
-        const counts = await sheetsService.renameClient(actualRowNumber, client, existing.nom);
-        await refreshAll();
-        notifySuccess(`Client renommé : ${counts.prestations} prestation(s), ${counts.paiements} paiement(s), ${counts.depenses} dépense(s) mis à jour`);
-        return;
-      }
-
-      await sheetsService.updateClient(actualRowNumber, client);
-      await refreshClients();
-      notifySuccess('Client modifié avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update client';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.clients, refreshClients, refreshAll, notifyError, notifySuccess, auditAfterChange]);
-
-  const deleteClient = useCallback(async (index: number) => {
-    try {
-      assertDataReady();
-      // Check if client has related prestations, paiements, or depenses (has account)
-      const client = state.clients[index];
-      const hasPrestations = state.prestations.some(p => p.nom_client === client.nom);
-      const hasPaiements = state.paiements.some(p => p.client === client.nom);
-      const hasDepenses = state.depenses.some(d => d.compte === client.nom);
-      const hasPrestationsAssociatives = state.prestations.some(p => p.nom_client === client.nom && p.associatif);
-
-      if (hasPrestations || hasPaiements) {
-        throw new Error('Ce client a des prestations ou paiements associés. Suppression impossible.');
-      }
-
-      if (hasDepenses || hasPrestationsAssociatives) {
-        throw new Error('Ce client a un compte avec des dépenses ou prestations associatives. Suppression impossible.');
-      }
-
-      const actualRowNumber = state.clients[index]?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Client missing _rowNumber metadata');
-      }
-
-      await sheetsService.deleteClient(actualRowNumber);
-      await refreshClients();
-      notifySuccess('Client supprimé avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to delete client';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.clients, state.prestations, state.paiements, state.depenses, refreshClients, notifyError, notifySuccess, auditAfterChange]);
+  const deleteClient = useCallback(async (original: Client) => {
+    await executeMutation(
+      () => mutationsService.deleteClient(original, safeModeRef.current),
+      () => 'Client supprimé avec succès'
+    );
+  }, [executeMutation]);
 
   const getClientByName = useCallback((name: string) => {
-    return state.clients.find(c => c.nom === name);
+    return state.clients.find((client) => client.nom === name);
   }, [state.clients]);
 
   // ==================== TYPES PRESTATIONS ====================
@@ -361,410 +346,183 @@ export function DataProvider({ children }: DataProviderProps) {
   const refreshTypesPrestations = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addTypePrestation = useCallback(async (type: TypePrestation) => {
-    try {
-      assertDataReady();
-      if (isNameTaken(type.nom, state.typesPrestations.map((t) => t.nom))) {
-        throw new Error('Un type de prestation portant ce nom existe déjà.');
-      }
-      await sheetsService.addTypePrestation(type);
-      await refreshTypesPrestations();
-      notifySuccess('Type de prestation ajouté avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to add type';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.typesPrestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
+    await executeMutation(
+      () => mutationsService.addTypePrestation(type, safeModeRef.current),
+      () => 'Type de prestation ajouté avec succès'
+    );
+  }, [executeMutation]);
 
-  const updateTypePrestation = useCallback(async (index: number, type: TypePrestation) => {
-    try {
-      assertDataReady();
-      const existing = state.typesPrestations[index];
-      const actualRowNumber = existing?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('TypePrestation missing _rowNumber metadata');
-      }
+  const updateTypePrestation = useCallback(async (original: TypePrestation, type: TypePrestation) => {
+    const renamed = original.nom.trim() !== type.nom.trim();
+    await executeMutation(
+      () => mutationsService.updateTypePrestation(original, type, safeModeRef.current),
+      (result) => renamed
+        ? `Type de prestation renommé : ${result.prestations} prestation(s) mise(s) à jour`
+        : 'Type de prestation modifié avec succès'
+    );
+  }, [executeMutation]);
 
-      if (existing.nom !== type.nom) {
-        if (isNameTaken(type.nom, state.typesPrestations.filter((t) => t._rowNumber !== existing._rowNumber).map((t) => t.nom))) {
-          throw new Error('Un type de prestation portant ce nom existe déjà.');
-        }
-        const counts = await sheetsService.renameTypePrestation(actualRowNumber, type, existing.nom);
-        await refreshAll();
-        notifySuccess(`Type de prestation renommé : ${counts.prestations} prestation(s) mise(s) à jour`);
-        return;
-      }
-
-      await sheetsService.updateTypePrestation(actualRowNumber, type);
-      await refreshTypesPrestations();
-      notifySuccess('Type de prestation modifié avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update type';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.typesPrestations, refreshTypesPrestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
-
-  const deleteTypePrestation = useCallback(async (index: number) => {
-    try {
-      assertDataReady();
-      const type = state.typesPrestations[index];
-      const hasPrestations = state.prestations.some(p => p.type_prestation === type.nom);
-
-      if (hasPrestations) {
-        throw new Error('Ce type a des prestations associées. Suppression impossible.');
-      }
-
-      const actualRowNumber = state.typesPrestations[index]?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('TypePrestation missing _rowNumber metadata');
-      }
-
-      await sheetsService.deleteTypePrestation(actualRowNumber);
-      await refreshTypesPrestations();
-      notifySuccess('Type de prestation supprimé avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to delete type';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.typesPrestations, state.prestations, refreshTypesPrestations, notifyError, notifySuccess, auditAfterChange]);
+  const deleteTypePrestation = useCallback(async (original: TypePrestation) => {
+    await executeMutation(
+      () => mutationsService.deleteTypePrestation(original, safeModeRef.current),
+      () => 'Type de prestation supprimé avec succès'
+    );
+  }, [executeMutation]);
 
   // ==================== PRESTATIONS ====================
 
   const refreshPrestations = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addPrestation = useCallback(async (prestation: Prestation) => {
-    try {
-      assertDataReady();
-      await sheetsService.addPrestation(prestation);
-      await refreshPrestations();
-      notifySuccess('Prestation ajoutée avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to add prestation';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+    await executeMutation(
+      () => mutationsService.addPrestation(prestation, safeModeRef.current),
+      () => 'Prestation ajoutée avec succès'
+    );
+  }, [executeMutation]);
 
-  const updatePrestation = useCallback(async (index: number, prestation: Prestation) => {
-    try {
-      assertDataReady();
-      console.log('📝 DataContext.updatePrestation called:', { index, prestation });
-      if (index < 0 || index >= state.prestations.length) {
-        throw new Error(`Invalid prestation index: ${index} (total: ${state.prestations.length})`);
-      }
+  const updatePrestation = useCallback(async (original: Prestation, prestation: Prestation) => {
+    await executeMutation(
+      () => mutationsService.updatePrestation(original, prestation, safeModeRef.current),
+      () => 'Prestation modifiée avec succès'
+    );
+  }, [executeMutation]);
 
-      // Get the actual row number from the prestation being updated
-      const actualRowNumber = state.prestations[index]._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Prestation missing _rowNumber metadata');
-      }
-
-      console.log(`📝 Updating prestation at array index ${index}, sheet row ${actualRowNumber + 2}`);
-      await sheetsService.updatePrestation(actualRowNumber, prestation);
-      await refreshPrestations();
-      notifySuccess('Prestation modifiée avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update prestation';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
-
-  const deletePrestation = useCallback(async (index: number) => {
-    try {
-      assertDataReady();
-      if (index < 0 || index >= state.prestations.length) {
-        throw new Error(`Invalid prestation index: ${index} (total: ${state.prestations.length})`);
-      }
-
-      // Get the actual row number from the prestation being deleted
-      const actualRowNumber = state.prestations[index]._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Prestation missing _rowNumber metadata');
-      }
-
-      console.log(`🗑️ Deleting prestation at array index ${index}, sheet row ${actualRowNumber + 2}`);
-      await sheetsService.deletePrestation(actualRowNumber);
-      await refreshPrestations();
-      notifySuccess('Prestation supprimée avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to delete prestation';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.prestations, refreshPrestations, notifyError, notifySuccess, auditAfterChange]);
+  const deletePrestation = useCallback(async (original: Prestation) => {
+    await executeMutation(
+      () => mutationsService.deletePrestation(original, safeModeRef.current),
+      () => 'Prestation supprimée avec succès'
+    );
+  }, [executeMutation]);
 
   // ==================== PAIEMENTS ====================
 
   const refreshPaiements = useCallback(async () => refreshAll(), [refreshAll]);
 
-  const addPaiement = useCallback(async (paiement: Paiement, prestationRowNumbers: number[]) => {
-    try {
-      assertDataReady();
-      // Resolve and validate all prestations before any write
-      const resolved = prestationRowNumbers.map((rowNumber) => {
-        const prestation = state.prestations.find((p) => p._rowNumber === rowNumber);
-        if (!prestation) {
-          throw new Error('Prestation introuvable. Veuillez rafraîchir les données.');
+  const addPaiement = useCallback(async (paiement: Paiement, prestations: Prestation[]) => {
+    await executeMutation(
+      () => mutationsService.addPaiement(paiement, prestations, safeModeRef.current),
+      () => 'Paiement ajouté avec succès'
+    );
+  }, [executeMutation]);
+
+  const updatePaiement = useCallback(async (original: Paiement, paiement: Paiement) => {
+    await executeMutation(
+      () => mutationsService.updatePaiement(original, paiement, safeModeRef.current),
+      () => 'Paiement modifié avec succès'
+    );
+  }, [executeMutation]);
+
+  const deletePaiement = useCallback(async (original: Paiement) => {
+    await executeMutation(
+      () => mutationsService.deletePaiement(original, safeModeRef.current),
+      () => 'Paiement supprimé avec succès',
+      async (documents) => {
+        const urls = [...new Set([documents.facture, documents.recu].filter((url): url is string => !!url))];
+        const failures: string[] = [];
+        for (const url of urls) {
+          try {
+            await docsService.trashDriveFile(url);
+          } catch {
+            failures.push(url);
+          }
         }
-        if (prestation.associatif) {
-          throw new Error('Impossible de créer un paiement pour des prestations associatives.');
+        if (failures.length > 0) {
+          notifyWarning('Paiement supprimé, mais un ou plusieurs documents n’ont pas pu être mis à la corbeille.');
         }
-        if (prestation.paiement_id) {
-          throw new Error('Une prestation sélectionnée est déjà rattachée à un paiement.');
+      }
+    );
+  }, [executeMutation, notifyWarning]);
+
+  const generatePaiementDocument = useCallback(async (
+    paiement: Paiement,
+    kind: 'facture' | 'recu'
+  ): Promise<string> => {
+    assertDataReady();
+    const existingUrl = paiement[kind];
+    if (existingUrl) return existingUrl;
+
+    let generatedUrl: string | undefined;
+    try {
+      const client = state.clients.find((item) => item.nom === paiement.client);
+      if (!client) throw new Error('Client introuvable pour ce paiement.');
+      const prestations = state.prestations.filter((item) => item.paiement_id === paiement.reference);
+      generatedUrl = kind === 'facture'
+        ? await docsService.generateFacture(paiement, client, prestations)
+        : await docsService.generateRecu(paiement, client, prestations);
+      const outcome = await mutationsService.setPaiementDocument(
+        paiement,
+        kind,
+        generatedUrl,
+        safeModeRef.current
+      );
+      applyTransactionSnapshot(outcome.snapshot);
+      notifySuccess(kind === 'facture' ? 'Facture générée avec succès' : 'Reçu généré avec succès');
+      return generatedUrl;
+    } catch (error) {
+      if (generatedUrl) {
+        try {
+          await docsService.trashDriveFile(generatedUrl);
+        } catch {
+          notifyWarning('Le document généré n’a pas pu être mis à la corbeille.');
         }
-        return prestation;
-      });
-
-      // Generate payment reference
-      const existingRefs = state.paiements.map(p => p.reference);
-      const reference = generatePaiementID(existingRefs);
-
-      const paiementWithRef: Paiement = {
-        ...paiement,
-        reference,
-      };
-
-      // Add paiement to Google Sheets
-      await sheetsService.addPaiement(paiementWithRef);
-
-      // Update prestations with paiement_id
-      for (let i = 0; i < prestationRowNumbers.length; i++) {
-        await sheetsService.updatePrestation(prestationRowNumbers[i], {
-          ...resolved[i],
-          paiement_id: reference,
-        });
       }
-
-      // Refresh all data
-      await refreshAll();
-      notifySuccess('Paiement créé avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to add paiement';
+      if (error instanceof DocumentAlreadyExistsError) {
+        window.open(error.url, '_blank');
+        return error.url;
+      }
+      if (error instanceof StaleDataError) await refreshAll().catch(() => {});
+      const message = error instanceof Error ? error.message : 'La génération du document a échoué.';
       notifyError(message);
       throw error;
     } finally {
       auditAfterChange();
     }
-  }, [assertDataReady, state.paiements, state.prestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
+  }, [
+    applyTransactionSnapshot,
+    assertDataReady,
+    auditAfterChange,
+    notifyError,
+    notifySuccess,
+    notifyWarning,
+    refreshAll,
+    state.clients,
+    state.prestations,
+  ]);
 
-  const updatePaiement = useCallback(async (index: number, paiement: Paiement) => {
-    try {
-      assertDataReady();
-      const actualRowNumber = state.paiements[index]?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Paiement missing _rowNumber metadata');
-      }
-      await sheetsService.updatePaiement(actualRowNumber, paiement);
-      await refreshPaiements();
-      notifySuccess('Paiement modifié avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update paiement';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.paiements, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
+  const generateFactureForPaiement = useCallback(
+    (paiement: Paiement) => generatePaiementDocument(paiement, 'facture'),
+    [generatePaiementDocument]
+  );
 
-  const deletePaiement = useCallback(async (index: number) => {
-    try {
-      assertDataReady();
-      const targetPaiement = state.paiements[index];
-      if (!targetPaiement) {
-        throw new Error('Paiement not found');
-      }
-
-      const actualRowNumber = targetPaiement._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Paiement missing _rowNumber metadata');
-      }
-
-      // Unlink linked prestations silently in a single batch request
-      const linkedPrestationRows = state.prestations
-        .filter((p) => p.paiement_id === targetPaiement.reference && p._rowNumber !== undefined)
-        .map((p) => p._rowNumber as number);
-
-      if (linkedPrestationRows.length > 0) {
-        await sheetsService.updatePrestationsPaiementId(linkedPrestationRows, '');
-      }
-
-      await sheetsService.deletePaiement(actualRowNumber);
-      await refreshAll();
-      notifySuccess('Paiement supprimé avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to delete paiement';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.paiements, state.prestations, refreshAll, notifyError, notifySuccess, auditAfterChange]);
-
-  const generateFactureForPaiement = useCallback(async (index: number): Promise<string> => {
-    try {
-      assertDataReady();
-      const paiement = state.paiements[index];
-      if (!paiement) {
-        throw new Error('Paiement not found');
-      }
-
-      const actualRowNumber = paiement._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Paiement missing _rowNumber metadata');
-      }
-
-      // Get client
-      const client = state.clients.find(c => c.nom === paiement.client);
-      if (!client) {
-        throw new Error('Client not found');
-      }
-
-      // Get prestations for this paiement
-      const prestations = state.prestations.filter(p => p.paiement_id === paiement.reference);
-
-      // Generate facture PDF
-      const factureUrl = await docsService.generateFacture(paiement, client, prestations);
-
-      // Update paiement with facture URL
-      const updatedPaiement: Paiement = {
-        ...paiement,
-        facture: factureUrl,
-      };
-
-      await sheetsService.updatePaiement(actualRowNumber, updatedPaiement);
-      await refreshPaiements();
-      notifySuccess('Facture générée avec succès');
-
-      return factureUrl;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to generate facture';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
-
-  const generateRecuForPaiement = useCallback(async (index: number): Promise<string> => {
-    try {
-      assertDataReady();
-      const paiement = state.paiements[index];
-      if (!paiement) {
-        throw new Error('Paiement not found');
-      }
-
-      const actualRowNumber = paiement._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Paiement missing _rowNumber metadata');
-      }
-
-      if (!paiement.date_encaissement) {
-        throw new Error('Cannot generate reçu: payment not yet encaissé');
-      }
-
-      // Get client
-      const client = state.clients.find(c => c.nom === paiement.client);
-      if (!client) {
-        throw new Error('Client not found');
-      }
-
-      // Get prestations for this paiement
-      const prestations = state.prestations.filter(p => p.paiement_id === paiement.reference);
-
-      // Generate reçu PDF
-      const recuUrl = await docsService.generateRecu(paiement, client, prestations);
-
-      // Update paiement with reçu URL
-      const updatedPaiement: Paiement = {
-        ...paiement,
-        recu: recuUrl,
-      };
-
-      await sheetsService.updatePaiement(actualRowNumber, updatedPaiement);
-      await refreshPaiements();
-      notifySuccess('Reçu généré avec succès');
-
-      return recuUrl;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to generate reçu';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.paiements, state.clients, state.prestations, refreshPaiements, notifyError, notifySuccess, auditAfterChange]);
+  const generateRecuForPaiement = useCallback(
+    (paiement: Paiement) => generatePaiementDocument(paiement, 'recu'),
+    [generatePaiementDocument]
+  );
 
   // ==================== DEPENSES ====================
 
   const refreshDepenses = useCallback(async () => refreshAll(), [refreshAll]);
 
   const addDepense = useCallback(async (depense: Depense) => {
-    try {
-      assertDataReady();
-      await sheetsService.addDepense(depense);
-      await refreshDepenses();
-      notifySuccess('Dépense ajoutée avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to add depense';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
+    await executeMutation(
+      () => mutationsService.addDepense(depense, safeModeRef.current),
+      () => 'Dépense ajoutée avec succès'
+    );
+  }, [executeMutation]);
 
-  const updateDepense = useCallback(async (index: number, depense: Depense) => {
-    try {
-      assertDataReady();
-      const actualRowNumber = state.depenses[index]?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Depense missing _rowNumber metadata');
-      }
-      await sheetsService.updateDepense(actualRowNumber, depense);
-      await refreshDepenses();
-      notifySuccess('Dépense modifiée avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to update depense';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
+  const updateDepense = useCallback(async (original: Depense, depense: Depense) => {
+    await executeMutation(
+      () => mutationsService.updateDepense(original, depense, safeModeRef.current),
+      () => 'Dépense modifiée avec succès'
+    );
+  }, [executeMutation]);
 
-  const deleteDepense = useCallback(async (index: number) => {
-    try {
-      assertDataReady();
-      const actualRowNumber = state.depenses[index]?._rowNumber;
-      if (actualRowNumber === undefined) {
-        throw new Error('Depense missing _rowNumber metadata');
-      }
-      await sheetsService.deleteDepense(actualRowNumber);
-      await refreshDepenses();
-      notifySuccess('Dépense supprimée avec succès');
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to delete depense';
-      notifyError(message);
-      throw error;
-    } finally {
-      auditAfterChange();
-    }
-  }, [assertDataReady, state.depenses, refreshDepenses, notifyError, notifySuccess, auditAfterChange]);
+  const deleteDepense = useCallback(async (original: Depense) => {
+    await executeMutation(
+      () => mutationsService.deleteDepense(original, safeModeRef.current),
+      () => 'Dépense supprimée avec succès'
+    );
+  }, [executeMutation]);
 
   // ==================== COMPTES ====================
 

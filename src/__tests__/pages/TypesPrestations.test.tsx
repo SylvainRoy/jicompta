@@ -302,7 +302,7 @@ describe('rename confirmation', () => {
     expect(screen.getByText('Modifier le type de prestation')).toBeInTheDocument()
   })
 
-  it('calls updateTypePrestation with the freshly resolved index on confirm', async () => {
+  it('calls updateTypePrestation with the original entity on confirm', async () => {
     const updateTypePrestation = vi.fn().mockResolvedValue(undefined)
     const user = userEvent.setup()
     await renameFirstType(user, updateTypePrestation)
@@ -311,7 +311,7 @@ describe('rename confirmation', () => {
 
     expect(updateTypePrestation).toHaveBeenCalledTimes(1)
     expect(updateTypePrestation).toHaveBeenCalledWith(
-      0,
+      mockTypesPrestations[0],
       expect.objectContaining({ nom: 'Consultation' })
     )
     expect(screen.queryByText('Modifier le type de prestation')).not.toBeInTheDocument()
