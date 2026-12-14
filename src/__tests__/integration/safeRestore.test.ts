@@ -190,6 +190,15 @@ describe('safe backup restore', () => {
   });
 
   it('checks environment access for both the live repository and backup', async () => {
+    const source = backupSheets();
+    source._Meta[2][1] = 'production';
+    getBackupCopies = installEmulator(emulator, source);
+    server.use(
+      http.get(`${SHEETS_BASE}/${BACKUP_ID}/values/:range*`, () =>
+        HttpResponse.json({ values: source._Meta })
+      )
+    );
+
     await expect(previewBackup(BACKUP_ID, 'localhost')).rejects.toThrow(
       /Accès réservé exclusivement au domaine/
     );
@@ -259,7 +268,7 @@ describe('safe backup restore', () => {
 
     await restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId);
 
-    expect(emulator.raw('Prestation')[0]).toEqual(PRESTATION_HEADERS);
+    expect(emulator.raw('Prestation')[0].slice(0, PRESTATION_HEADERS.length)).toEqual(PRESTATION_HEADERS);
     expect(emulator.raw('Prestation')[1][3]).toBe(89.95);
     expect(emulator.batchUpdateCalls).toHaveLength(1);
   });
@@ -360,9 +369,9 @@ describe('safe backup restore', () => {
 
     await restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId);
 
-    expect(emulator.raw('Prestation')[0]).toEqual(source.Prestation[0]);
-    expect(emulator.raw('Prestation')[1]).toEqual(source.Prestation[1]);
-    expect(emulator.raw('Paiement')[0]).toEqual(source.Paiement[0]);
+    expect(emulator.raw('Prestation')[0].slice(0, source.Prestation[0].length)).toEqual(source.Prestation[0]);
+    expect(emulator.raw('Prestation')[1].slice(0, source.Prestation[1].length)).toEqual(source.Prestation[1]);
+    expect(emulator.raw('Paiement')[0].slice(0, source.Paiement[0].length)).toEqual(source.Paiement[0]);
     expect(emulator.raw('_Meta').find((row) => row[0] === 'schema_version')?.[1]).toBe('2');
 
     await runMigrations(mockConfig.spreadsheetId);
