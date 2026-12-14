@@ -638,6 +638,9 @@ export function setPaiementDocument(
     if (current.reference !== original.reference) {
       throw new StaleDataError();
     }
+    if (kind === 'recu' && !current.date_encaissement?.trim()) {
+      throw new TransactionRejectedError('Un reçu ne peut être généré que pour un paiement encaissé.');
+    }
     const rowIndex = current._rowNumber;
     if (current[kind]) throw new DocumentAlreadyExistsError(current[kind]!, kind);
     if (!url.trim()) throw new TransactionRejectedError('Le lien du document est obligatoire.');
