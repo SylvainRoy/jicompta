@@ -12,7 +12,10 @@ Every JiCompta spreadsheet contains a hidden `_Meta` sheet that tracks the curre
 
 | key            | value |
 |----------------|-------|
-| schema_version | 3     |
+| schema_version | 6     |
+| environment | production |
+| revision       | 0     |
+| last_paiement_reference | |
 
 - **New setups** (`autoSetup()`): The `_Meta` sheet is created with `schema_version` set to the latest version. No migrations run.
 - **Existing setups** (pre-framework spreadsheets): On first load, `ensureMetaSheet()` creates the `_Meta` sheet with version `0`, meaning all migrations are pending.
@@ -70,7 +73,7 @@ Add a new entry at the end of the `MIGRATIONS` array in `src/services/googleSetu
 const MIGRATIONS: Migration[] = [
   // ... existing migrations ...
   {
-    version: 3, // must be previous version + 1
+    version: 7, // current schema is version 6; increment by one
     name: 'add_some_new_column',
     run: async (spreadsheetId: string) => {
       // Your migration logic here
@@ -94,12 +97,12 @@ Follow these rules:
 
 If your migration adds a new sheet or column, also update `createSpreadsheet()` so that **new setups** get the final schema directly without needing to run migrations. This keeps `autoSetup()` fast and ensures consistency.
 
-### Step 4: Update Types and Sheet Service
+### Step 4: Update Types and Services
 
-If you added a new column:
+If you added a new field:
 - Add the field to the relevant type in `src/types/index.ts`.
-- Update the corresponding `get*` function in `src/services/googleSheets.ts` to read the new column via `getCellString()`, `getCellNumber()`, etc.
-- Update the corresponding `add*`/`update*` functions to include the new field in `buildRow()`.
+- Update the corresponding read function in `src/services/googleSheets.ts`.
+- Update the corresponding mutation in `src/services/mutations.ts` to include the field in its transaction plan.
 
 Thanks to header-based resolution, you do **not** need to update column letter mappings or hardcoded ranges.
 
@@ -141,11 +144,8 @@ clients.push({
   notes: getCellOptionalString(row, columns, 'notes'),
 });
 
-// 5. Update googleSheets.ts addClient() / updateClient():
-const row = buildRow(columns, {
-  // ... existing fields ...
-  notes: client.notes || '',
-});
+// 5. Read the optional column in googleSheets.ts and include it in the
+//    field-level values built by mutations.ts for client inserts and updates.
 ```
 
 ## Current Migrations
@@ -155,13 +155,20 @@ const row = buildRow(columns, {
 | 1 | `add_depense_sheet` | Adds the `Depense` sheet with headers (date, compte, montant, description) |
 | 2 | `add_prestation_associatif_column` | Adds the `associatif` column (F) to the `Prestation` sheet, defaults existing rows to `FALSE` |
 | 3 | `add_notes_columns` | Adds `notes` column to both `Prestation` and `Paiement` sheets |
+| 4 | `add_journal_sheet` | Adds the `Journal` sheet used for mutation audit entries |
+| 5 | `add_environment_to_meta` | Adds the environment setting to `_Meta` |
+| 6 | `add_ids_and_counters` | Adds stable `id` columns to all five business sheets, assigns IDs to non-empty rows, and adds `_Meta.revision` and `_Meta.last_paiement_reference`. Seeds the payment-reference counter from valid 10-digit references in `Paiement` and `Journal`. |
+
+Migration 6 is idempotent: it preserves existing IDs and non-empty counter values, fills only missing IDs, and seeds an absent or blank payment counter. New spreadsheets are created with the same IDs, metadata keys, and headers.
 
 ## Key Files
 
 | File | Role |
 |------|------|
 | `src/services/googleSetup.ts` | Migration registry, `_Meta` sheet management, `runMigrations()` |
-| `src/services/googleSheets.ts` | Header-based column resolution (`readSheetWithHeaders`, `getColumnMap`, `clearColumnMapCache`) |
+| `src/services/googleSheets.ts` | Header-based reads and write snapshots (`readSheetWithHeaders`, `getColumnMap`, `clearColumnMapCache`) |
+| `src/services/mutations.ts` | Entity-level mutation plans using stable IDs |
+| `src/services/transaction.ts` | Atomic write transactions and revision checks |
 | `src/contexts/DataContext.tsx` | Calls `runMigrations()` once per session before first data load |
 | `src/types/index.ts` | Data model types matching sheet columns |
 | `src/constants/index.ts` | Sheet tab names (`SHEET_TABS`) |

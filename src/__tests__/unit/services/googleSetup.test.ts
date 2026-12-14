@@ -91,6 +91,7 @@ describe('googleSetup service', () => {
   describe('createSpreadsheet', () => {
     it('sets the spreadsheet locale to fr_FR', async () => {
       let creationBody: { properties?: { locale?: string }; sheets?: { properties?: { sheetId: number } }[] } = {}
+      let valuesBody: { data?: { range: string; values: unknown[][] }[] } = {}
       server.use(
         http.post(SHEETS_BASE, async ({ request }) => {
           creationBody = await request.json()
@@ -99,9 +100,10 @@ describe('googleSetup service', () => {
             sheets: creationBody.sheets?.map((_, sheetId) => ({ properties: { sheetId } })),
           })
         }),
-        http.post(/\/v4\/spreadsheets\/[^/]+\/values:batchUpdate$/, () =>
-          HttpResponse.json({})
-        ),
+        http.post(/\/v4\/spreadsheets\/[^/]+\/values:batchUpdate$/, async ({ request }) => {
+          valuesBody = await request.json()
+          return HttpResponse.json({})
+        }),
         http.post(/\/v4\/spreadsheets\/[^/]+:batchUpdate$/, () =>
           HttpResponse.json({})
         ),
@@ -115,6 +117,23 @@ describe('googleSetup service', () => {
 
       await expect(createSpreadsheet('folder-id')).resolves.toBe('new-spreadsheet')
       expect(creationBody.properties?.locale).toBe('fr_FR')
+      expect(valuesBody.data).toEqual(expect.arrayContaining([
+        { range: 'Clients!A1:F1', values: [['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id']] },
+        { range: 'TypeDePrestation!A1:C1', values: [['nom', 'montant_suggere', 'id']] },
+        { range: 'Prestation!A1:H1', values: [['date', 'nom_client', 'type_prestation', 'montant', 'paiement_id', 'associatif', 'notes', 'id']] },
+        { range: 'Paiement!A1:I1', values: [['reference', 'client', 'total', 'date_encaissement', 'mode_encaissement', 'facture', 'recu', 'notes', 'id']] },
+        { range: 'Depense!A1:E1', values: [['date', 'compte', 'montant', 'description', 'id']] },
+        {
+          range: '_Meta!A1:B5',
+          values: [
+            ['key', 'value'],
+            ['schema_version', String(LATEST_SCHEMA_VERSION)],
+            ['environment', 'production'],
+            ['revision', '0'],
+            ['last_paiement_reference', ''],
+          ],
+        },
+      ]))
     })
   })
 
@@ -418,6 +437,95 @@ describe('googleSetup service', () => {
       expect(spy).toHaveBeenCalledWith(expect.stringContaining('migration'))
       spy.mockRestore()
       warnSpy.mockRestore()
+    })
+
+    it('backfills IDs idempotently and seeds the payment counter from the Journal', async () => {
+      const grids: Record<string, unknown[][]> = {
+        Clients: [['nom', 'email', 'telephone', 'adresse', 'numero_siret'], ['Ada', '', '', '', '']],
+        TypeDePrestation: [['nom', 'montant_suggere'], ['Conseil', 100]],
+        Prestation: [
+          ['date', 'nom_client', 'type_prestation', 'montant', 'paiement_id', 'associatif', 'notes'],
+          ['2026-01-01', 'Ada', 'Conseil', 100, '', false, ''],
+        ],
+        Paiement: [
+          ['reference', 'client', 'total', 'date_encaissement', 'mode_encaissement', 'facture', 'recu', 'notes'],
+          ['2601010004', 'Ada', 100, '', '', '', '', ''],
+        ],
+        Depense: [['date', 'compte', 'montant', 'description'], ['2026-01-02', 'Ada', 10, 'Frais']],
+        Journal: [
+          ['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres'],
+          ['2026-01-01T00:00:00.000Z', 'AJOUT', 'Paiement', '2601010005', 'Création', '', ''],
+        ],
+        _Meta: [
+          ['key', 'value'],
+          ['schema_version', '5'],
+          ['environment', 'test'],
+          ['last_paiement_reference', ''],
+        ],
+      }
+      let valuesBatchUpdateCalls = 0
+      const columnIndex = (letters: string) =>
+        letters.split('').reduce((result, letter) => result * 26 + letter.charCodeAt(0) - 64, 0) - 1
+      const applyValues = (range: string, values: unknown[][]) => {
+        const match = /^(.+)!([A-Z]+)(\d+)/.exec(range)
+        if (!match) throw new Error(`Unexpected test range: ${range}`)
+        const [, title, letters, rowText] = match
+        const grid = grids[title] || (grids[title] = [])
+        const startRow = Number(rowText) - 1
+        const startColumn = columnIndex(letters)
+        values.forEach((row, rowOffset) => {
+          const rowIndex = startRow + rowOffset
+          while (grid.length <= rowIndex) grid.push([])
+          row.forEach((value, columnOffset) => {
+            grid[rowIndex][startColumn + columnOffset] = value
+          })
+        })
+      }
+      server.use(
+        http.get(`${SHEETS_BASE}/:id`, () =>
+          HttpResponse.json({
+            sheets: Object.keys(grids).map((title, sheetId) => ({
+              properties: { title, sheetId },
+            })),
+          })
+        ),
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, ({ request }) => {
+          const path = decodeURIComponent(new URL(request.url).pathname)
+          const range = path.split('/values/')[1]
+          const title = range.split('!')[0]
+          return HttpResponse.json({ values: grids[title] || [] })
+        }),
+        http.put(`${SHEETS_BASE}/:id/values/:range*`, async ({ request }) => {
+          const path = decodeURIComponent(new URL(request.url).pathname)
+          const range = path.split('/values/')[1]
+          const body = await request.json() as { values?: unknown[][] }
+          applyValues(range, body.values || [])
+          return HttpResponse.json({ updatedRows: body.values?.length || 0 })
+        }),
+        http.post(`${SHEETS_BASE}/:id/values:batchUpdate`, async ({ request }) => {
+          valuesBatchUpdateCalls++
+          const body = await request.json() as { data?: { range: string; values: unknown[][] }[] }
+          for (const update of body.data || []) applyValues(update.range, update.values)
+          return HttpResponse.json({})
+        })
+      )
+
+      const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      await runMigrations('test-spreadsheet')
+      const idsAfterFirstRun = ['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense']
+        .map((title) => grids[title][1][grids[title][0].length - 1])
+      expect(idsAfterFirstRun.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
+      expect(grids._Meta.find((row) => row[0] === 'revision')?.[1]).toBe('0')
+      expect(grids._Meta.find((row) => row[0] === 'last_paiement_reference')?.[1]).toBe('2601010005')
+      expect(valuesBatchUpdateCalls).toBe(1)
+
+      grids._Meta[1][1] = '5'
+      await runMigrations('test-spreadsheet')
+      expect(valuesBatchUpdateCalls).toBe(1)
+      expect(['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense']
+        .map((title) => grids[title][1][grids[title][0].length - 1])).toEqual(idsAfterFirstRun)
+      expect(grids.Clients[0].filter((header) => header === 'id')).toHaveLength(1)
+      spy.mockRestore()
     })
   })
 
