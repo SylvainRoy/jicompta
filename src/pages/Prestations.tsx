@@ -48,8 +48,9 @@ export default function Prestations() {
   const [highlightedRowNumber, setHighlightedRowNumber] = useState<number | null>(null);
   const { sortConfig, toggleSort } = useSortConfig<string>('date', 'desc');
 
-  // Refs for scrolling to highlighted row
+  // Refs for scrolling to the highlighted prestation in either layout
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
+  const highlightedCardRef = useRef<HTMLDivElement>(null);
 
   // Initialize filter from URL parameter
   useEffect(() => {
@@ -85,10 +86,10 @@ export default function Prestations() {
 
         // Scroll to the highlighted row after a short delay to ensure DOM is ready
         setTimeout(() => {
+          const card = highlightedCardRef.current;
           const rowElement = rowRefs.current.get(targetPrestation._rowNumber!);
-          if (rowElement) {
-            rowElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }
+          const visibleElement = card?.getClientRects().length ? card : rowElement;
+          visibleElement?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }, 100);
 
         // Clear highlight after 3 seconds
@@ -316,8 +317,8 @@ export default function Prestations() {
         </div>
       ) : (
         <>
-          {/* Mobile View - Cards (< md breakpoint) */}
-          <div className="md:hidden space-y-4">
+          {/* Keep cards until the table fits alongside the sidebar */}
+          <div className="2xl:hidden space-y-4">
             {filteredPrestations.map((prestation, filteredIdx) => {
               const actualIndex = prestations.indexOf(prestation);
               const statut = getStatutDisplay(prestation);
@@ -333,17 +334,18 @@ export default function Prestations() {
                 prestation._rowNumber === highlightedRowNumber;
 
               return (
-              <PrestationCard
-                  key={prestation.id || `${actualIndex}-${filteredIdx}`}
-                  prestation={prestation}
-                  statusLabel={statut.label}
-                  statusColor={statut.color}
-                  canModify={canModify}
-                  isHighlighted={isHighlighted}
-                  onEdit={() => setEditingPrestation(prestation)}
-                  onDelete={() => setDeletingPrestation(prestation)}
-                  onViewPayment={handleNavigateToPayment}
-                />
+                <div key={prestation.id || `${actualIndex}-${filteredIdx}`} ref={isHighlighted ? highlightedCardRef : null}>
+                  <PrestationCard
+                    prestation={prestation}
+                    statusLabel={statut.label}
+                    statusColor={statut.color}
+                    canModify={canModify}
+                    isHighlighted={isHighlighted}
+                    onEdit={() => setEditingPrestation(prestation)}
+                    onDelete={() => setDeletingPrestation(prestation)}
+                    onViewPayment={handleNavigateToPayment}
+                  />
+                </div>
               );
             })}
 
@@ -356,8 +358,8 @@ export default function Prestations() {
             </div>
           </div>
 
-          {/* Desktop View - Table (≥ md breakpoint) */}
-          <div className="hidden md:block bg-white rounded-lg shadow overflow-hidden">
+          {/* Table View */}
+          <div className="hidden 2xl:block bg-white rounded-lg shadow overflow-hidden">
             <div className="overflow-x-auto">
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">
@@ -401,12 +403,12 @@ export default function Prestations() {
                           isHighlighted ? 'bg-blue-100 ring-2 ring-blue-400' : ''
                         }`}
                       >
-                        <td className="px-6 py-4 whitespace-nowrap">
+                        <td className="px-6 py-4 [overflow-wrap:anywhere]">
                           <div className="text-sm font-medium text-gray-900">
                             {prestation.nom_client}
                           </div>
                         </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
+                        <td className="px-6 py-4 [overflow-wrap:anywhere]">
                           <div className="text-sm text-gray-900">{prestation.type_prestation}</div>
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap">

@@ -68,6 +68,14 @@ describe('Paiements page', () => {
     mockUseData.mockReturnValue(defaultMockReturnValue())
   })
 
+  it('keeps the card layout until the large breakpoint', () => {
+    renderPage()
+
+    const tableView = screen.getByRole('table').parentElement?.parentElement
+    expect(tableView).toHaveClass('hidden', 'lg:block')
+    expect(tableView?.previousElementSibling).toHaveClass('lg:hidden')
+  })
+
   // 1. Loading state
   it('shows a loading spinner when data is loading', () => {
     mockUseData.mockReturnValue(defaultMockReturnValue({ isLoading: true }))

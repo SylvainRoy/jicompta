@@ -99,6 +99,32 @@ describe('Prestations page', () => {
     mockNavigate.mockReset()
   })
 
+  it('keeps the card layout until the extra-wide breakpoint', () => {
+    renderPage()
+
+    const tableView = screen.getByRole('table').parentElement?.parentElement
+    expect(tableView).toHaveClass('hidden', '2xl:block')
+    expect(tableView?.previousElementSibling).toHaveClass('2xl:hidden')
+  })
+
+  it('scrolls to the highlighted card when the card layout is visible', async () => {
+    vi.useFakeTimers()
+    try {
+      renderPage(['/prestations?highlight=0'])
+
+      const card = screen.getByRole('heading', { name: 'Dupont SARL' })
+        .closest('.ring-2')!.parentElement!
+      card.getClientRects = () => ({ length: 1 }) as DOMRectList
+      card.scrollIntoView = vi.fn()
+
+      await vi.advanceTimersByTimeAsync(100)
+
+      expect(card.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // 1. Loading state
   it('shows Loading spinner when isLoading is true', () => {
     mockUseData.mockReturnValue(defaultDataReturn({ isLoading: true }))
