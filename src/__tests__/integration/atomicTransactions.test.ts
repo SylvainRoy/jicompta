@@ -169,6 +169,32 @@ describe('atomic transactions', () => {
     expect(outcome.result).toBe(emulator.raw('Paiement')[1][0]);
   });
 
+  it('does not reuse a deleted payment reference when the counter is from a later day', async () => {
+    vi.setSystemTime(new Date(2026, 3, 8, 12));
+    resetSheets({ lastReference: '2604090009' });
+    const firstSnapshot = await loadSnapshot({ forWrite: true });
+    const firstPayment = await addPaiement(
+      { client: 'Client A' },
+      [firstSnapshot.prestations[0]],
+      false
+    );
+
+    expect(firstPayment.result).toBe('2604080001');
+    await deletePaiement(firstPayment.snapshot.paiements[0], false);
+
+    const refreshed = await loadSnapshot({ forWrite: true });
+    const nextPayment = await addPaiement(
+      { client: 'Client A' },
+      [refreshed.prestations[0]],
+      false
+    );
+
+    expect(nextPayment.result).toBe('2604080002');
+    expect(emulator.raw('Journal')
+      .filter((row) => row[1] === 'AJOUT' && row[2] === 'Paiement')
+      .map((row) => row[3])).toEqual(['2604080001', '2604080002']);
+  });
+
   it('rolls back a payment and all prestation links when the atomic batch is rejected', async () => {
     const snapshot = await loadSnapshot({ forWrite: true });
     emulator.failNextBatchUpdate(400);
