@@ -6,7 +6,7 @@ import { useState, useMemo, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useData } from '@/contexts/DataContext';
 import { useNotification } from '@/contexts/NotificationContext';
-import type { Paiement } from '@/types';
+import type { Paiement, Prestation } from '@/types';
 import Button from '@/components/common/Button';
 import Modal from '@/components/common/Modal';
 import SearchBar from '@/components/common/SearchBar';
@@ -31,7 +31,6 @@ export default function Paiements() {
     addPaiement,
     updatePaiement,
     deletePaiement,
-    updatePrestation,
     generateFactureForPaiement,
     generateRecuForPaiement,
   } = useData();
@@ -43,16 +42,10 @@ export default function Paiements() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatut, setFilterStatut] = useState<string>('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editingPaiement, setEditingPaiement] = useState<{
-    paiement: Paiement;
-    index: number;
-  } | null>(null);
-  const [generatingFacture, setGeneratingFacture] = useState<number | null>(null);
-  const [generatingRecu, setGeneratingRecu] = useState<number | null>(null);
-  const [deletingPaiement, setDeletingPaiement] = useState<{
-    paiement: Paiement;
-    index: number;
-  } | null>(null);
+  const [editingPaiement, setEditingPaiement] = useState<Paiement | null>(null);
+  const [generatingFacture, setGeneratingFacture] = useState<string | null>(null);
+  const [generatingRecu, setGeneratingRecu] = useState<string | null>(null);
+  const [deletingPaiement, setDeletingPaiement] = useState<Paiement | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [viewingPaiement, setViewingPaiement] = useState<Paiement | null>(null);
   const { sortConfig, toggleSort } = useSortConfig<string>('reference', 'desc');
@@ -122,14 +115,14 @@ export default function Paiements() {
   const hasUnpaidPrestations = prestations.some((p) => !p.paiement_id && !p.associatif);
 
   // Handlers
-  const handleAdd = async (paiement: Paiement, prestationRowNumbers: number[]) => {
-    await addPaiement(paiement, prestationRowNumbers);
+  const handleAdd = async (paiement: Paiement, selectedPrestations: Prestation[]) => {
+    await addPaiement(paiement, selectedPrestations);
     setIsAddModalOpen(false);
   };
 
-  const handleEdit = async (paiement: Paiement, prestationRowNumbers: number[]) => {
+  const handleEdit = async (paiement: Paiement) => {
     if (editingPaiement) {
-      await updatePaiement(editingPaiement.index, paiement);
+      await updatePaiement(editingPaiement, paiement);
       setEditingPaiement(null);
     }
   };
@@ -137,17 +130,14 @@ export default function Paiements() {
   const handleDelete = async () => {
     if (!deletingPaiement || isDeleting) return;
 
-    const { paiement, index } = deletingPaiement;
-
     // Cannot delete if payment has been received
-    if (paiement.date_encaissement) {
+    if (deletingPaiement.date_encaissement) {
       return;
     }
 
     setIsDeleting(true);
     try {
-      // Delete the payment (linked prestations are unlinked silently in DataContext)
-      await deletePaiement(index);
+      await deletePaiement(deletingPaiement);
       setDeletingPaiement(null);
     } catch (error) {
       console.error('Error deleting payment:', error);
@@ -157,7 +147,8 @@ export default function Paiements() {
     }
   };
 
-  const handleGenerateFacture = async (paiement: Paiement, index: number) => {
+  const handleGenerateFacture = async (paiement: Paiement) => {
+    let notificationId: string | undefined;
     try {
       // If facture already exists, just open it
       if (paiement.facture) {
@@ -166,29 +157,26 @@ export default function Paiements() {
       }
 
       // Set loading state
-      setGeneratingFacture(index);
+      setGeneratingFacture(paiement.reference);
 
       // Show persistent notification
-      const notificationId = notifyInfo('🔄 Génération de la facture en cours...', true);
+      notificationId = notifyInfo('🔄 Génération de la facture en cours...', true);
 
       // Generate facture
-      const factureUrl = await generateFactureForPaiement(index);
-
-      // Remove persistent notification
-      removeNotification(notificationId);
-
-      // Clear loading state
-      setGeneratingFacture(null);
+      const factureUrl = await generateFactureForPaiement(paiement);
 
       // Open PDF in new tab
       window.open(factureUrl, '_blank');
     } catch (error) {
       console.error('Error with facture:', error);
+    } finally {
+      if (notificationId) removeNotification(notificationId);
       setGeneratingFacture(null);
     }
   };
 
-  const handleGenerateRecu = async (paiement: Paiement, index: number) => {
+  const handleGenerateRecu = async (paiement: Paiement) => {
+    let notificationId: string | undefined;
     try {
       // If reçu already exists, just open it
       if (paiement.recu) {
@@ -197,24 +185,20 @@ export default function Paiements() {
       }
 
       // Set loading state
-      setGeneratingRecu(index);
+      setGeneratingRecu(paiement.reference);
 
       // Show persistent notification
-      const notificationId = notifyInfo('🔄 Génération du reçu en cours...', true);
+      notificationId = notifyInfo('🔄 Génération du reçu en cours...', true);
 
       // Generate reçu
-      const recuUrl = await generateRecuForPaiement(index);
-
-      // Remove persistent notification
-      removeNotification(notificationId);
-
-      // Clear loading state
-      setGeneratingRecu(null);
+      const recuUrl = await generateRecuForPaiement(paiement);
 
       // Open PDF in new tab
       window.open(recuUrl, '_blank');
     } catch (error) {
       console.error('Error with reçu:', error);
+    } finally {
+      if (notificationId) removeNotification(notificationId);
       setGeneratingRecu(null);
     }
   };
@@ -325,16 +309,16 @@ export default function Paiements() {
               const prestationsCount = getPrestationsCount(paiement.reference);
               return (
                 <PaiementCard
-                  key={actualIndex}
+                  key={paiement.id || paiement.reference}
                   paiement={paiement}
                   prestationsCount={prestationsCount}
                   onViewDetails={() => setViewingPaiement(paiement)}
-                  onEdit={() => setEditingPaiement({ paiement, index: actualIndex })}
-                  onDelete={() => setDeletingPaiement({ paiement, index: actualIndex })}
-                  onGenerateFacture={() => handleGenerateFacture(paiement, actualIndex)}
-                  onGenerateRecu={() => handleGenerateRecu(paiement, actualIndex)}
-                  isGeneratingFacture={generatingFacture === actualIndex}
-                  isGeneratingRecu={generatingRecu === actualIndex}
+                  onEdit={() => setEditingPaiement(paiement)}
+                  onDelete={() => setDeletingPaiement(paiement)}
+                  onGenerateFacture={() => handleGenerateFacture(paiement)}
+                  onGenerateRecu={() => handleGenerateRecu(paiement)}
+                  isGeneratingFacture={generatingFacture === paiement.reference}
+                  isGeneratingRecu={generatingRecu === paiement.reference}
                 />
               );
             })}
@@ -438,7 +422,7 @@ export default function Paiements() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                     </svg>
                                   ),
-                                  onClick: () => setEditingPaiement({ paiement, index: actualIndex }),
+                                  onClick: () => setEditingPaiement(paiement),
                                 },
                                 ...(!paiement.date_encaissement ? [{
                                   label: 'Supprimer',
@@ -448,12 +432,12 @@ export default function Paiements() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                     </svg>
                                   ),
-                                  onClick: () => setDeletingPaiement({ paiement, index: actualIndex }),
+                                  onClick: () => setDeletingPaiement(paiement),
                                 }] : []),
                                 {
-                                  label: generatingFacture === actualIndex ? 'Génération de facture...' : (paiement.facture ? 'Voir la facture' : 'Générer la facture'),
-                                  disabled: generatingFacture === actualIndex,
-                                  icon: generatingFacture === actualIndex ? (
+                                  label: generatingFacture === paiement.reference ? 'Génération de facture...' : (paiement.facture ? 'Voir la facture' : 'Générer la facture'),
+                                  disabled: generatingFacture === paiement.reference,
+                                  icon: generatingFacture === paiement.reference ? (
                                     <svg className="animate-spin w-4 h-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
@@ -463,12 +447,12 @@ export default function Paiements() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                                     </svg>
                                   ),
-                                  onClick: () => handleGenerateFacture(paiement, actualIndex),
+                                  onClick: () => handleGenerateFacture(paiement),
                                 },
                                 ...(paiement.date_encaissement ? [{
-                                  label: generatingRecu === actualIndex ? 'Génération du reçu...' : (paiement.recu ? 'Voir le reçu' : 'Générer le reçu'),
-                                  disabled: generatingRecu === actualIndex,
-                                  icon: generatingRecu === actualIndex ? (
+                                  label: generatingRecu === paiement.reference ? 'Génération du reçu...' : (paiement.recu ? 'Voir le reçu' : 'Générer le reçu'),
+                                  disabled: generatingRecu === paiement.reference,
+                                  icon: generatingRecu === paiement.reference ? (
                                     <svg className="animate-spin w-4 h-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                       <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                                       <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
@@ -478,7 +462,7 @@ export default function Paiements() {
                                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" />
                                     </svg>
                                   ),
-                                  onClick: () => handleGenerateRecu(paiement, actualIndex),
+                                  onClick: () => handleGenerateRecu(paiement),
                                 }] : []),
                               ]}
                             />
@@ -525,7 +509,7 @@ export default function Paiements() {
           size="md"
         >
           <PaiementForm
-            paiement={editingPaiement.paiement}
+            paiement={editingPaiement}
             prestations={prestations}
             onSubmit={handleEdit}
             onCancel={() => setEditingPaiement(null)}
@@ -543,7 +527,7 @@ export default function Paiements() {
         >
           <div className="space-y-4">
             <p className="text-gray-700">
-              Êtes-vous sûr de vouloir supprimer le paiement <span className="font-mono font-semibold">#{deletingPaiement.paiement.reference}</span> ?
+              Êtes-vous sûr de vouloir supprimer le paiement <span className="font-mono font-semibold">#{deletingPaiement.reference}</span> ?
             </p>
             <p className="text-sm text-gray-600">
               Les prestations liées seront dissociées de ce paiement.

@@ -11,6 +11,7 @@ import { formatDateForDisplay } from '@/utils/dateFormatter';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { compareNames } from '@/utils/search';
 import { sumAmounts, toCents } from '@/utils/money';
+import { extractDriveFileId } from '@/utils/drive';
 
 const DOCS_API_BASE = 'https://docs.googleapis.com/v1';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -209,6 +210,13 @@ async function exportAsPdf(documentId: string, pdfName: string, folderId: string
  */
 async function deleteDocument(documentId: string): Promise<void> {
   await driveRequest(`/files/${documentId}`, 'DELETE');
+}
+
+export async function trashDriveFile(urlOrId: string): Promise<void> {
+  const value = urlOrId.trim();
+  const fileId = extractDriveFileId(value) || value;
+  if (!fileId || fileId.includes('://')) throw new Error('Lien Google Drive invalide.');
+  await driveRequest(`/files/${encodeURIComponent(fileId)}`, 'PATCH', { trashed: true });
 }
 
 /**
@@ -872,7 +880,6 @@ export interface FileLinkResult extends FileLinkToCheck {
 const FILE_CHECK_CONCURRENCY = 5;
 
 export { extractDriveFileId } from '@/utils/drive';
-import { extractDriveFileId } from '@/utils/drive';
 
 /**
  * GET a Drive URL with the shared error policy: one retry after 1 s on 429/5xx,

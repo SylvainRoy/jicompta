@@ -42,12 +42,7 @@ export default function Prestations() {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatut, setFilterStatut] = useState<string>('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const { error: notifyError } = useNotification();
-
-  const [editingPrestation, setEditingPrestation] = useState<{
-    prestation: Prestation;
-    index: number;
-  } | null>(null);
+  const [editingPrestation, setEditingPrestation] = useState<Prestation | null>(null);
   const [deletingPrestation, setDeletingPrestation] = useState<Prestation | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [highlightedRowNumber, setHighlightedRowNumber] = useState<number | null>(null);
@@ -165,21 +160,11 @@ export default function Prestations() {
 
   const handleEdit = async (prestation: Prestation) => {
     if (editingPrestation) {
-      const actualIndex = prestations.findIndex(
-        (p) => p._rowNumber === editingPrestation.prestation._rowNumber
-      );
-      if (actualIndex === -1 || prestations[actualIndex].paiement_id) {
-        notifyError(actualIndex === -1
-          ? 'Prestation introuvable. Veuillez rafraîchir les données.'
-          : 'Cette prestation est désormais rattachée à un paiement et ne peut plus être modifiée.');
-        setEditingPrestation(null);
-        return;
-      }
-      console.log('🔧 Updating prestation at index:', actualIndex, {
-        original: editingPrestation.prestation,
+      console.log('🔧 Updating prestation:', {
+        original: editingPrestation,
         updated: prestation,
       });
-      await updatePrestation(actualIndex, prestation);
+      await updatePrestation(editingPrestation, prestation);
       setEditingPrestation(null);
     }
   };
@@ -188,17 +173,7 @@ export default function Prestations() {
     if (deletingPrestation !== null && !isDeleting) {
       setIsDeleting(true);
       try {
-        const actualIndex = prestations.findIndex(
-          (p) => p._rowNumber === deletingPrestation._rowNumber
-        );
-        if (actualIndex === -1 || prestations[actualIndex].paiement_id) {
-          notifyError(actualIndex === -1
-            ? 'Prestation introuvable. Veuillez rafraîchir les données.'
-            : 'Cette prestation est désormais rattachée à un paiement et ne peut plus être supprimée.');
-          setDeletingPrestation(null);
-          return;
-        }
-        await deletePrestation(actualIndex);
+        await deletePrestation(deletingPrestation);
         setDeletingPrestation(null);
       } catch (error) {
         // Error is handled in DataContext
@@ -358,14 +333,14 @@ export default function Prestations() {
                 prestation._rowNumber === highlightedRowNumber;
 
               return (
-                <PrestationCard
-                  key={`${actualIndex}-${filteredIdx}`}
+              <PrestationCard
+                  key={prestation.id || `${actualIndex}-${filteredIdx}`}
                   prestation={prestation}
                   statusLabel={statut.label}
                   statusColor={statut.color}
                   canModify={canModify}
                   isHighlighted={isHighlighted}
-                  onEdit={() => setEditingPrestation({ prestation, index: actualIndex })}
+                  onEdit={() => setEditingPrestation(prestation)}
                   onDelete={() => setDeletingPrestation(prestation)}
                   onViewPayment={handleNavigateToPayment}
                 />
@@ -472,7 +447,7 @@ export default function Prestations() {
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
                                       </svg>
                                     ),
-                                    onClick: () => setEditingPrestation({ prestation, index: actualIndex }),
+                                    onClick: () => setEditingPrestation(prestation),
                                   },
                                   {
                                     label: 'Supprimer',
@@ -549,7 +524,7 @@ export default function Prestations() {
           size="md"
         >
           <PrestationForm
-            prestation={editingPrestation.prestation}
+            prestation={editingPrestation}
             clients={clients}
             typesPrestations={typesPrestations}
             onSubmit={handleEdit}

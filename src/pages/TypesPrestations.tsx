@@ -25,7 +25,11 @@ export default function TypesPrestations() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [editingType, setEditingType] = useState<TypePrestation | null>(null);
-  const [pendingRename, setPendingRename] = useState<{ type: TypePrestation; index: number; oldName: string } | null>(null);
+  const [pendingRename, setPendingRename] = useState<{
+    original: TypePrestation;
+    type: TypePrestation;
+    oldName: string;
+  } | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [deletingType, setDeletingType] = useState<TypePrestation | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -48,19 +52,11 @@ export default function TypesPrestations() {
 
   const handleEdit = async (type: TypePrestation) => {
     if (editingType) {
-      const actualIndex = typesPrestations.findIndex(
-        (t) => t._rowNumber === editingType._rowNumber
-      );
-      if (actualIndex === -1) {
-        notifyError('Type de prestation introuvable. Veuillez rafraîchir les données.');
-        setEditingType(null);
+      if (editingType.nom !== type.nom) {
+        setPendingRename({ original: editingType, type, oldName: editingType.nom });
         return;
       }
-      if (typesPrestations[actualIndex].nom !== type.nom) {
-        setPendingRename({ type, index: actualIndex, oldName: typesPrestations[actualIndex].nom });
-        return;
-      }
-      await updateTypePrestation(actualIndex, type);
+      await updateTypePrestation(editingType, type);
       setEditingType(null);
     }
   };
@@ -69,7 +65,7 @@ export default function TypesPrestations() {
     if (pendingRename && !isRenaming) {
       setIsRenaming(true);
       try {
-        await updateTypePrestation(pendingRename.index, pendingRename.type);
+        await updateTypePrestation(pendingRename.original, pendingRename.type);
         setEditingType(null);
       } catch {
         // Error is handled in DataContext; the edit form stays open
@@ -88,15 +84,7 @@ export default function TypesPrestations() {
     if (deletingType !== null && !isDeleting) {
       setIsDeleting(true);
       try {
-        const actualIndex = typesPrestations.findIndex(
-          (t) => t._rowNumber === deletingType._rowNumber
-        );
-        if (actualIndex === -1) {
-          notifyError('Type de prestation introuvable. Veuillez rafraîchir les données.');
-          setDeletingType(null);
-          return;
-        }
-        await deleteTypePrestation(actualIndex);
+        await deleteTypePrestation(deletingType);
         setDeletingType(null);
       } catch (error) {
         // Error is handled in DataContext
