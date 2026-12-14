@@ -184,6 +184,29 @@ describe('safe backup restore', () => {
     expect(preview.report.issues.some((issue) => issue.message.includes('2 entrées AJOUT'))).toBe(true);
   });
 
+  it('checks environment access for both the live repository and backup', async () => {
+    await expect(previewBackup(BACKUP_ID, 'localhost')).rejects.toThrow(
+      /Accès réservé exclusivement au domaine/
+    );
+    await expect(
+      restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId, 'localhost')
+    ).rejects.toThrow(/Accès réservé exclusivement au domaine/);
+    expect(getBackupCopies()).toBe(0);
+
+    const meta = emulator.raw('_Meta');
+    meta.find((row) => row[0] === 'environment')![1] = 'staging';
+    emulator.setSheet('_Meta', meta[0] as string[], meta.slice(1));
+    clearEnvironmentCache(mockConfig.spreadsheetId);
+
+    await expect(previewBackup(BACKUP_ID, 'localhost')).rejects.toThrow(
+      /Accès réservé exclusivement au domaine/
+    );
+    await expect(
+      restoreFromBackup(BACKUP_ID, mockConfig.spreadsheetId, 'localhost')
+    ).rejects.toThrow(/Accès réservé exclusivement au domaine/);
+    expect(getBackupCopies()).toBe(0);
+  });
+
   it('rejects a future-schema backup before creating a safety copy or writing', async () => {
     const source = backupSheets();
     source._Meta[1][1] = String(LATEST_SCHEMA_VERSION + 1);

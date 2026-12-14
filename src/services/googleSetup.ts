@@ -1322,7 +1322,9 @@ function auditBackupSnapshot(backup: BackupSnapshot): AuditReport {
   );
 }
 
-export async function previewBackup(backupId: string): Promise<BackupPreview> {
+export async function previewBackup(backupId: string, hostname?: string): Promise<BackupPreview> {
+  await verifyEnvironmentAccess(getConfigValue('spreadsheetId'), hostname);
+  await verifyEnvironmentAccess(backupId, hostname);
   const backup = await readBackupSnapshot(backupId);
   return {
     report: auditBackupSnapshot(backup),
@@ -1414,9 +1416,12 @@ export async function listBackups(parentFolderId: string): Promise<Backup[]> {
  */
 export async function restoreFromBackup(
   backupId: string,
-  currentSpreadsheetId: string
+  currentSpreadsheetId: string,
+  hostname?: string
 ): Promise<Backup> {
   return withWriteLock(async () => {
+    await verifyEnvironmentAccess(currentSpreadsheetId, hostname);
+    await verifyEnvironmentAccess(backupId, hostname);
     if (getConfigValue('spreadsheetId') !== currentSpreadsheetId) {
       throw new Error('Le dépôt configuré a changé avant la restauration.');
     }
