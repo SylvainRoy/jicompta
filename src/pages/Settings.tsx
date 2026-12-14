@@ -3,14 +3,14 @@
  * Allows users to view and manage their JiCompta configuration
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useConfig } from '@/contexts/ConfigContext';
 import { useNotification } from '@/contexts/NotificationContext';
 import { useData } from '@/contexts/DataContext';
 import {
   autoSetup, checkExistingSetup, checkExistingSetupById, createBackup, listBackups,
-  restoreFromBackup, deleteBackup, LATEST_SCHEMA_VERSION, getEnvironment, loadRepositories, removeRepository,
-  type Backup, type SetupConfig,
+  previewBackup, restoreFromBackup, deleteBackup, LATEST_SCHEMA_VERSION, getEnvironment, loadRepositories, removeRepository,
+  type Backup, type BackupPreview, type SetupConfig,
 } from '@/services/googleSetup';
 import { runDatabaseAudit, logAudit } from '@/services/googleSheets';
 import { openAuditReportInNewTab, type AuditReport } from '@/utils/auditDatabase';
@@ -20,12 +20,16 @@ import { formatDateForDisplay } from '@/utils/dateFormatter';
 export default function Settings() {
   const { config, isConfigured, saveConfig } = useConfig();
   const { success, error: notifyError, warning, info } = useNotification();
-  const { refreshAll, safeMode, setSafeMode, auditAfterChange } = useData();
+  const { refreshAll, safeMode, setSafeMode, reloadAfterRestore } = useData();
   const [backups, setBackups] = useState<Backup[]>([]);
   const [isLoadingBackups, setIsLoadingBackups] = useState(false);
   const [isCreatingBackup, setIsCreatingBackup] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const [showRestoreConfirm, setShowRestoreConfirm] = useState<Backup | null>(null);
+  const [restorePreview, setRestorePreview] = useState<{ backupId: string; preview: BackupPreview } | null>(null);
+  const [isLoadingRestorePreview, setIsLoadingRestorePreview] = useState(false);
+  const [restorePreviewError, setRestorePreviewError] = useState<string | null>(null);
+  const restorePreviewRequestRef = useRef(0);
   const [isDeleting, setIsDeleting] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<Backup | null>(null);
 
@@ -92,7 +96,7 @@ export default function Settings() {
   };
 
   const handleRestoreBackup = async (backup: Backup) => {
-    if (!config) return;
+    if (!config || restorePreview?.backupId !== backup.id) return;
 
     setIsRestoring(true);
     try {
@@ -100,14 +104,46 @@ export default function Settings() {
       await restoreFromBackup(backup.id, config.spreadsheetId);
       success('Sauvegarde restaurée avec succès!');
       setShowRestoreConfirm(null);
-      await refreshAll();
-      auditAfterChange();
+      setRestorePreview(null);
+      await reloadAfterRestore().catch(() => {});
     } catch (error) {
       console.error('Failed to restore backup:', error);
       notifyError('Échec de la restauration');
     } finally {
       setIsRestoring(false);
     }
+  };
+
+  const openRestoreConfirm = async (backup: Backup) => {
+    const requestId = ++restorePreviewRequestRef.current;
+    setShowRestoreConfirm(backup);
+    setRestorePreview(null);
+    setRestorePreviewError(null);
+    setIsLoadingRestorePreview(true);
+    try {
+      const preview = await previewBackup(backup.id);
+      if (restorePreviewRequestRef.current === requestId) {
+        setRestorePreview({ backupId: backup.id, preview });
+      }
+    } catch (error) {
+      console.error('Failed to preview backup:', error);
+      if (restorePreviewRequestRef.current === requestId) {
+        setRestorePreviewError('Impossible de préparer l’aperçu de cette sauvegarde.');
+        notifyError('Impossible de lire la sauvegarde');
+      }
+    } finally {
+      if (restorePreviewRequestRef.current === requestId) {
+        setIsLoadingRestorePreview(false);
+      }
+    }
+  };
+
+  const closeRestoreConfirm = () => {
+    restorePreviewRequestRef.current += 1;
+    setShowRestoreConfirm(null);
+    setRestorePreview(null);
+    setRestorePreviewError(null);
+    setIsLoadingRestorePreview(false);
   };
 
   const formatBackupDate = (dateStr: string) => {
@@ -613,7 +649,7 @@ export default function Settings() {
                         Voir
                       </button>
                       <button
-                        onClick={() => setShowRestoreConfirm(backup)}
+                        onClick={() => void openRestoreConfirm(backup)}
                         className="px-3 py-1 text-xs font-medium text-orange-600 bg-orange-50 hover:bg-orange-100 rounded transition-colors"
                         disabled={isRestoring || isDeleting}
                       >
@@ -781,6 +817,35 @@ export default function Settings() {
             <p className="text-sm font-medium text-gray-900 bg-gray-100 rounded px-3 py-2 mb-4">
               {showRestoreConfirm.name}
             </p>
+            <div className="border border-gray-200 rounded-lg p-3 mb-4 text-sm">
+              <h4 className="font-semibold text-gray-900 mb-2">Aperçu de la sauvegarde</h4>
+              {isLoadingRestorePreview && (
+                <p className="text-gray-600" role="status">Lecture et vérification de la sauvegarde...</p>
+              )}
+              {restorePreviewError && (
+                <p className="text-red-700" role="alert">{restorePreviewError}</p>
+              )}
+              {restorePreview?.backupId === showRestoreConfirm.id && (
+                <>
+                  <p className="text-gray-600 mb-2">
+                    Version du schéma : {restorePreview.preview.schemaVersion}
+                  </p>
+                  <ul className="grid grid-cols-2 gap-x-4 gap-y-1 text-gray-700">
+                    <li>Clients : {restorePreview.preview.counts.clients}</li>
+                    <li>Types : {restorePreview.preview.counts.typesPrestations}</li>
+                    <li>Prestations : {restorePreview.preview.counts.prestations}</li>
+                    <li>Paiements : {restorePreview.preview.counts.paiements}</li>
+                    <li>Dépenses : {restorePreview.preview.counts.depenses}</li>
+                  </ul>
+                  <p className="mt-2 text-red-700">
+                    Erreurs d’audit : {restorePreview.preview.report.errorCount}
+                  </p>
+                  <p className="text-amber-700">
+                    Avertissements d’audit : {restorePreview.preview.report.warningCount}
+                  </p>
+                </>
+              )}
+            </div>
             <p className="text-sm text-orange-600 mb-6">
               ⚠️ Attention: Toutes les données actuelles seront remplacées par celles de la sauvegarde. Cette action est irréversible.
             </p>
@@ -788,13 +853,17 @@ export default function Settings() {
               <Button
                 onClick={() => handleRestoreBackup(showRestoreConfirm)}
                 variant="primary"
-                disabled={isRestoring}
+                disabled={
+                  isRestoring ||
+                  isLoadingRestorePreview ||
+                  restorePreview?.backupId !== showRestoreConfirm.id
+                }
                 fullWidth
               >
                 {isRestoring ? 'Restauration...' : 'Restaurer'}
               </Button>
               <Button
-                onClick={() => setShowRestoreConfirm(null)}
+                onClick={closeRestoreConfirm}
                 variant="secondary"
                 disabled={isRestoring}
                 fullWidth

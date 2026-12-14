@@ -71,6 +71,7 @@ interface DataContextValue extends DataState {
   safeMode: boolean;
   setSafeMode: (enabled: boolean) => Promise<void>;
   auditAfterChange: () => void;
+  reloadAfterRestore: () => Promise<void>;
 
   // Global
   refreshAll: () => Promise<void>;
@@ -99,6 +100,7 @@ export function DataProvider({ children }: DataProviderProps) {
   const [safeModeAlert, setSafeModeAlert] = useState<AuditReport | null>(null);
   const auditInFlightRef = useRef<boolean>(false);
   const auditPendingRef = useRef<boolean>(false);
+  const auditedOnLoadForRef = useRef(new Set<string>());
 
   const [state, setState] = useState<DataState>({
     clients: [],
@@ -261,6 +263,20 @@ export function DataProvider({ children }: DataProviderProps) {
       }
     })();
   }, [notifyError]);
+
+  const reloadAfterRestore = useCallback(async () => {
+    migrationsRunFor.current = null;
+    await refreshAll();
+    auditAfterChange();
+  }, [auditAfterChange, refreshAll]);
+
+  useEffect(() => {
+    const spreadsheetId = config?.spreadsheetId;
+    if (!state.dataReady || !spreadsheetId || !safeMode) return;
+    if (auditedOnLoadForRef.current.has(spreadsheetId)) return;
+    auditedOnLoadForRef.current.add(spreadsheetId);
+    auditAfterChange();
+  }, [auditAfterChange, config?.spreadsheetId, safeMode, state.dataReady]);
 
   const applyTransactionSnapshot = useCallback((snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>) => {
     refreshGeneration.current += 1;
@@ -640,6 +656,7 @@ export function DataProvider({ children }: DataProviderProps) {
     safeMode,
     setSafeMode,
     auditAfterChange,
+    reloadAfterRestore,
     refreshAll,
   };
 

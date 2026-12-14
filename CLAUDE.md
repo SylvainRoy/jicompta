@@ -65,7 +65,7 @@ This order matters: ConfigContext depends on AuthContext, DataContext depends on
 1. `AuthContext` initializes → loads token from localStorage → validates with Google
 2. `ConfigContext` initializes → loads config from localStorage
 3. `DataContext` useEffect triggers when `isAuthenticated && isConfigured` → calls `refreshAll()`
-4. `refreshAll()` runs schema migrations if needed → loads one validated snapshot of all business sheets → updates state
+4. `refreshAll()` runs schema migrations if needed → loads one validated snapshot of all business sheets → updates state → runs one safe-mode audit after the first successful load per spreadsheet
 
 **On User Action** (e.g., add client):
 1. User submits a form → calls `addClient(client)` from DataContext
@@ -73,6 +73,11 @@ This order matters: ConfigContext depends on AuthContext, DataContext depends on
 3. The mutation acquires the in-tab write lock, reads a fresh write snapshot, validates the entity and audit gate, then builds one atomic `spreadsheets.batchUpdate`
 4. Inserts use `appendCells`; updates name only the changed fields; the transaction increments `_Meta.revision` once and appends its business journal entry in the same batch
 5. DataContext applies the transaction's returned snapshot, notifies, and runs the safe-mode audit in `finally`
+
+**Restore**:
+1. Settings reads the backup's business sheets, `_Meta`, and `Journal` with unformatted values, parses the data, and displays entity counts plus audit error/warning counts before enabling confirmation
+2. Restore takes a safety copy, then under `withWriteLock` clears and writes business sheets and updates `_Meta.revision` in one `batchUpdate`; backup values retain their number/boolean types, and the restore entry is appended without replacing current `Journal` history
+3. Settings calls `reloadAfterRestore()`, which reruns migrations for older backup schemas before loading and auditing the restored snapshot
 
 **Important**: Mutations require `dataReady`; while a snapshot is unavailable they throw before making a write request. Refreshes are generation-ordered, and a failed refresh preserves the last good data while marking it unavailable. `refreshAll()` reports its failure after updating state; `refreshClients()` and the other compatibility refresh methods all refresh the full snapshot. A stale entity triggers a refresh and is then rejected so the user can retry. When data is unavailable, `Layout` shows the error and a retry action.
 
@@ -268,7 +273,7 @@ Google API calls are mocked via MSW. Run `npx vitest run` after any code change.
 
 8. **Column access is by name, not position**: `googleSheets.ts` uses header-based resolution. Never use hardcoded column indices (e.g., `row[0]`) — use `getCellString(row, columns, 'nom')` instead.
 
-9. **Safe mode audits run after every mutation**: Every DataContext mutation must call `auditAfterChange()` in its `finally` block (fire-and-forget, do not await). The setting is stored in the `_Meta` sheet under key `safe_mode` (missing = ON).
+9. **Safe mode audits run after the first successful load per spreadsheet and after every mutation**: Every DataContext mutation must call `auditAfterChange()` in its `finally` block (fire-and-forget, do not await). The setting is stored in the `_Meta` sheet under key `safe_mode` (missing = ON). Audits read unformatted cells and check text-stored amounts, cells beyond header width, missing/duplicate IDs, prestation/payment date order, payment reference format and counter consistency, duplicate/unknown headers, schema version, and duplicate payment `AJOUT` journal entries.
 
 ## Development Workflow
 

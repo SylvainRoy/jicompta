@@ -17,6 +17,11 @@ const mockNotification = vi.hoisted(() => ({
   warning: vi.fn(),
   info: vi.fn(),
 }))
+const mockBackupService = vi.hoisted(() => ({
+  listBackups: vi.fn(),
+  previewBackup: vi.fn(),
+  restoreFromBackup: vi.fn(),
+}))
 
 vi.mock('@/contexts/DataContext', () => ({
   useData: mockUseData,
@@ -36,7 +41,9 @@ vi.mock('@/services/googleSetup', async (importOriginal) => {
     ...actual,
     loadRepositories: () => [],
     getEnvironment: () => Promise.resolve('production'),
-    listBackups: () => Promise.resolve([]),
+    listBackups: mockBackupService.listBackups,
+    previewBackup: mockBackupService.previewBackup,
+    restoreFromBackup: mockBackupService.restoreFromBackup,
   }
 })
 
@@ -85,6 +92,7 @@ const mockConfig = {
 function defaultDataReturn(overrides: Record<string, unknown> = {}) {
   return {
     refreshAll: vi.fn().mockResolvedValue(undefined),
+    reloadAfterRestore: vi.fn().mockResolvedValue(undefined),
     safeMode: true,
     setSafeMode: vi.fn().mockResolvedValue(undefined),
     auditAfterChange: vi.fn(),
@@ -99,6 +107,9 @@ function defaultDataReturn(overrides: Record<string, unknown> = {}) {
 describe('Settings page', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockBackupService.listBackups.mockResolvedValue([])
+    mockBackupService.previewBackup.mockResolvedValue(null)
+    mockBackupService.restoreFromBackup.mockResolvedValue(undefined)
     mockRunDatabaseAudit.mockResolvedValue(cleanReport)
     mockLogAudit.mockResolvedValue(undefined)
     mockUseData.mockReturnValue(defaultDataReturn())
@@ -114,6 +125,60 @@ describe('Settings page', () => {
     renderPage()
     const toggle = await screen.findByRole('switch', { name: 'Mode sécurisé' })
     expect(toggle).toBeChecked()
+  })
+
+  it('requires and displays a restore preview before confirming, then reloads after restore', async () => {
+    const user = userEvent.setup()
+    const backup = {
+      id: 'backup-1',
+      name: 'compta_backup_260101_120000',
+      createdTime: '2026-01-01T12:00:00Z',
+      date: '260101',
+      time: '120000',
+    }
+    const preview = {
+      report: { ...cleanReport, errorCount: 1, warningCount: 2 },
+      schemaVersion: 5,
+      counts: {
+        clients: 2,
+        typesPrestations: 3,
+        prestations: 4,
+        paiements: 1,
+        depenses: 5,
+      },
+    }
+    let resolvePreview: (value: typeof preview) => void = () => {};
+    mockBackupService.listBackups.mockResolvedValue([backup])
+    mockBackupService.previewBackup.mockReturnValue(
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      })
+    )
+    const reloadAfterRestore = vi.fn().mockResolvedValue(undefined)
+    mockUseData.mockReturnValue(defaultDataReturn({ reloadAfterRestore }))
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Restaurer' }))
+    expect(mockBackupService.previewBackup).toHaveBeenCalledWith(backup.id)
+    expect(await screen.findByText('Lecture et vérification de la sauvegarde...')).toBeInTheDocument()
+    const restoreButtons = screen.getAllByRole('button', { name: 'Restaurer' })
+    const confirmButton = restoreButtons[restoreButtons.length - 1]
+    expect(confirmButton).toBeDisabled()
+
+    await act(async () => {
+      resolvePreview(preview)
+    })
+    expect(await screen.findByText('Clients : 2')).toBeInTheDocument()
+    expect(screen.getByText('Erreurs d’audit : 1')).toBeInTheDocument()
+    expect(screen.getByText('Avertissements d’audit : 2')).toBeInTheDocument()
+    expect(confirmButton).toBeEnabled()
+
+    await user.click(confirmButton)
+    await waitFor(() => expect(mockBackupService.restoreFromBackup).toHaveBeenCalledWith(
+      backup.id,
+      mockConfig.spreadsheetId
+    ))
+    await waitFor(() => expect(reloadAfterRestore).toHaveBeenCalledOnce())
   })
 
   it('shows the safe-mode switch as off when safeMode is disabled', async () => {
