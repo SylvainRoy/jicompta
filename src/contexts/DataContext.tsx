@@ -129,7 +129,8 @@ export function DataProvider({ children }: DataProviderProps) {
   const refreshAll = useCallback(async () => {
     const generation = ++refreshGeneration.current;
     const dataKeyChanged = loadedForKeyRef.current !== dataKey;
-    dataReadyRef.current = false;
+    const canKeepDataReady = !dataKeyChanged && dataReadyRef.current;
+    if (!canKeepDataReady) dataReadyRef.current = false;
     setState((prev) => ({
       ...prev,
       ...(dataKeyChanged
@@ -142,7 +143,7 @@ export function DataProvider({ children }: DataProviderProps) {
           }
         : {}),
       isLoading: true,
-      dataReady: false,
+      dataReady: canKeepDataReady,
     }));
 
     try {

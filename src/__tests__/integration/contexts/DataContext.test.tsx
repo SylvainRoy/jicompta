@@ -265,6 +265,48 @@ describe('DataContext', () => {
       expect(mockSheets.addClient).not.toHaveBeenCalled()
     })
 
+    it('allows mutations during a refresh of the loaded account and spreadsheet', async () => {
+      const { result } = await renderDataHook()
+      let resolveBackgroundRefresh: (
+        snapshot: Awaited<ReturnType<typeof sheetsService.loadSnapshot>>
+      ) => void = () => {}
+      mockSheets.loadSnapshot.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveBackgroundRefresh = resolve
+        })
+      )
+
+      let backgroundRefresh: Promise<void> = Promise.resolve()
+      act(() => {
+        backgroundRefresh = result.current.refreshAll()
+      })
+      await waitFor(() => expect(mockSheets.loadSnapshot).toHaveBeenCalledTimes(2))
+
+      expect(result.current.isLoading).toBe(true)
+      expect(result.current.dataReady).toBe(true)
+
+      await act(async () => {
+        await result.current.addClient({ nom: 'Added during refresh', email: '' })
+      })
+
+      expect(mockSheets.addClient).toHaveBeenCalledWith({
+        nom: 'Added during refresh',
+        email: '',
+      })
+
+      await act(async () => {
+        resolveBackgroundRefresh({
+          clients: [...mockClients],
+          typesPrestations: [...mockTypesPrestations],
+          prestations: [...mockPrestations],
+          paiements: [...mockPaiements],
+          depenses: [...mockDepenses],
+          sheets: {} as Awaited<ReturnType<typeof sheetsService.loadSnapshot>>['sheets'],
+        })
+        await backgroundRefresh
+      })
+    })
+
     it('clears data when the account and spreadsheet change before a failed load', async () => {
       const { result, rerender } = await renderDataHook()
       expect(result.current.clients).toHaveLength(3)
