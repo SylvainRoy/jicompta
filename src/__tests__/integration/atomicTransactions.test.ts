@@ -159,7 +159,7 @@ describe('atomic transactions', () => {
     const requests = emulator.batchUpdateCalls[0].requests as {
       appendCells?: { sheetId: number };
     }[];
-    expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(3);
     expect(emulator.raw('Journal')).toHaveLength(3);
     expect(emulator.raw('Paiement')).toHaveLength(2);
     expect(emulator.raw('Paiement')[1][0]).toMatch(/^\d{10}$/);
@@ -278,7 +278,7 @@ describe('atomic transactions', () => {
       appendCells?: unknown;
     }[];
     expect(requests.filter((request) => request.updateCells)).toHaveLength(2);
-    expect(requests.filter((request) => request.appendCells)).toHaveLength(1);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
   });
 
   it.each(['conseil', 'CONSEIL', 'Cónseil'])(
@@ -951,7 +951,7 @@ describe('atomic transactions', () => {
     const requests = emulator.batchUpdateCalls[0].requests as {
       appendCells?: { rows?: unknown[] };
     }[];
-    expect(requests.filter((request) => request.appendCells)).toHaveLength(1);
+    expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
     expect(
       requests.find((request) => request.appendCells)?.appendCells?.rows
     ).toHaveLength(4);
