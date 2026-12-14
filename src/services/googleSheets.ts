@@ -7,7 +7,7 @@
  */
 
 import { getAccessToken } from './googleAuth';
-import { getConfigValue, verifyEnvironmentAccess } from './googleSetup';
+import { getConfigValue, LATEST_SCHEMA_VERSION, verifyEnvironmentAccess } from './googleSetup';
 import { API_LIMITS, REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import type {
   Client,
@@ -38,6 +38,7 @@ export type DataSheetTab =
 export interface SnapshotSheet {
   columns: ColumnMap;
   rows: unknown[][];
+  headers?: string[];
 }
 
 export interface DataSnapshot {
@@ -52,6 +53,7 @@ export interface DataSnapshot {
 export interface WriteSnapshot extends DataSnapshot {
   sheetIds: Record<string, number>;
   dimensions: Record<string, { rowCount: number; columnCount: number }>;
+  metaSheet: SnapshotSheet;
   meta: {
     schemaVersion: number;
     revision: number;
@@ -315,6 +317,56 @@ export function setRetryBaseDelay(ms: number): void {
   retryBaseDelay = ms;
 }
 
+const DATA_SHEETS = [
+  SHEET_TABS.CLIENTS,
+  SHEET_TABS.TYPE_PRESTATION,
+  SHEET_TABS.PRESTATION,
+  SHEET_TABS.PAIEMENT,
+  SHEET_TABS.DEPENSE,
+] as const;
+
+export function parseSnapshotValues(
+  valuesByTab: Partial<Record<DataSheetTab, unknown[][]>>,
+  options: { cacheColumnMaps?: boolean; allowMissingSheets?: boolean } = {}
+): DataSnapshot {
+  const sheets = {} as Record<DataSheetTab, SnapshotSheet>;
+  for (const tab of DATA_SHEETS) {
+    const allRows = valuesByTab[tab] || [];
+    const headers: string[] = allRows.length
+      ? allRows[0].map((header) => String(header ?? ''))
+      : options.allowMissingSheets
+        ? [...REQUIRED_COLUMNS[tab]]
+        : [];
+    const columns: ColumnMap = {};
+    headers.forEach((header, columnIndex) => {
+      const normalized = header.trim().toLowerCase();
+      if (normalized) columns[normalized] = columnIndex;
+    });
+    for (const requiredColumn of REQUIRED_COLUMNS[tab]) {
+      if (columns[requiredColumn] === undefined) {
+        throw new Error(`Colonne "${requiredColumn}" manquante dans la feuille "${tab}"`);
+      }
+    }
+    if (options.cacheColumnMaps !== false) columnMapCache[tab] = columns;
+    sheets[tab] = { columns, rows: allRows.slice(1), headers };
+  }
+
+  return {
+    clients: parseClients(sheets[SHEET_TABS.CLIENTS].columns, sheets[SHEET_TABS.CLIENTS].rows),
+    typesPrestations: parseTypesPrestations(
+      sheets[SHEET_TABS.TYPE_PRESTATION].columns,
+      sheets[SHEET_TABS.TYPE_PRESTATION].rows
+    ),
+    prestations: parsePrestations(
+      sheets[SHEET_TABS.PRESTATION].columns,
+      sheets[SHEET_TABS.PRESTATION].rows
+    ),
+    paiements: parsePaiements(sheets[SHEET_TABS.PAIEMENT].columns, sheets[SHEET_TABS.PAIEMENT].rows),
+    depenses: parseDepenses(sheets[SHEET_TABS.DEPENSE].columns, sheets[SHEET_TABS.DEPENSE].rows),
+    sheets,
+  };
+}
+
 /**
  * Read values from a range
  */
@@ -338,13 +390,7 @@ export async function loadSnapshot(options?: { forWrite?: false }): Promise<Data
 export async function loadSnapshot(
   options: { forWrite?: boolean } = {}
 ): Promise<DataSnapshot | WriteSnapshot> {
-  const tabs = [
-    SHEET_TABS.CLIENTS,
-    SHEET_TABS.TYPE_PRESTATION,
-    SHEET_TABS.PRESTATION,
-    SHEET_TABS.PAIEMENT,
-    SHEET_TABS.DEPENSE,
-  ] as const;
+  const tabs = DATA_SHEETS;
   const ranges = tabs.map((tab) => `ranges=${encodeURIComponent(tab)}`).join('&');
   const response = await sheetsRequest<{
     valueRanges?: { values?: unknown[][] }[];
@@ -352,37 +398,10 @@ export async function loadSnapshot(
     `/values:batchGet?${ranges}&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING`
   );
 
-  const sheets = {} as Record<DataSheetTab, SnapshotSheet>;
-  tabs.forEach((tab, index) => {
-    const allRows = response.valueRanges?.[index]?.values || [];
-    const headers = (allRows[0] || []).map((header) => String(header).trim().toLowerCase());
-    const columns: ColumnMap = {};
-    headers.forEach((header, columnIndex) => {
-      if (header) columns[header] = columnIndex;
-    });
-    for (const requiredColumn of REQUIRED_COLUMNS[tab]) {
-      if (columns[requiredColumn] === undefined) {
-        throw new Error(`Colonne "${requiredColumn}" manquante dans la feuille "${tab}"`);
-      }
-    }
-    columnMapCache[tab] = columns;
-    sheets[tab] = { columns, rows: allRows.slice(1) };
-  });
-
-  const snapshot: DataSnapshot = {
-    clients: parseClients(sheets[SHEET_TABS.CLIENTS].columns, sheets[SHEET_TABS.CLIENTS].rows),
-    typesPrestations: parseTypesPrestations(
-      sheets[SHEET_TABS.TYPE_PRESTATION].columns,
-      sheets[SHEET_TABS.TYPE_PRESTATION].rows
-    ),
-    prestations: parsePrestations(
-      sheets[SHEET_TABS.PRESTATION].columns,
-      sheets[SHEET_TABS.PRESTATION].rows
-    ),
-    paiements: parsePaiements(sheets[SHEET_TABS.PAIEMENT].columns, sheets[SHEET_TABS.PAIEMENT].rows),
-    depenses: parseDepenses(sheets[SHEET_TABS.DEPENSE].columns, sheets[SHEET_TABS.DEPENSE].rows),
-    sheets,
-  };
+  const valuesByTab = Object.fromEntries(
+    tabs.map((tab, index) => [tab, response.valueRanges?.[index]?.values || []])
+  ) as Partial<Record<DataSheetTab, unknown[][]>>;
+  const snapshot = parseSnapshotValues(valuesByTab);
 
   if (!options.forWrite) return snapshot;
 
@@ -428,11 +447,18 @@ export async function loadSnapshot(
     return Number.isFinite(parsed) ? parsed : 0;
   };
   const journalHeaders = (journalRows[0] || []).map((header) =>
-    String(header).trim().toLowerCase()
+    String(header ?? '')
   );
   const journalColumns: ColumnMap = {};
   journalHeaders.forEach((header, index) => {
-    if (header) journalColumns[header] = index;
+    const normalized = header.trim().toLowerCase();
+    if (normalized) journalColumns[normalized] = index;
+  });
+  const metaHeaders = (metaRows[0] || []).map((header) => String(header ?? ''));
+  const metaColumns: ColumnMap = {};
+  metaHeaders.forEach((header, index) => {
+    const normalized = header.trim().toLowerCase();
+    if (normalized) metaColumns[normalized] = index;
   });
 
   return {
@@ -445,7 +471,8 @@ export async function loadSnapshot(
       lastPaiementReference: metaValues.last_paiement_reference || '',
       rowIndexByKey,
     },
-    journal: { columns: journalColumns, rows: journalRows.slice(1) },
+    metaSheet: { columns: metaColumns, headers: metaHeaders, rows: metaRows.slice(1) },
+    journal: { columns: journalColumns, headers: journalHeaders, rows: journalRows.slice(1) },
   };
 }
 
@@ -462,7 +489,7 @@ async function getSheetIds(): Promise<Record<string, number>> {
   return ids;
 }
 
-function toCellData(value: unknown): Record<string, unknown> {
+export function toCellData(value: unknown): Record<string, unknown> {
   if (typeof value === 'number') return { userEnteredValue: { numberValue: value } };
   if (typeof value === 'boolean') return { userEnteredValue: { boolValue: value } };
   return { userEnteredValue: { stringValue: String(value ?? '') } };
@@ -661,9 +688,9 @@ export async function runDatabaseAudit(options?: {
   verifierFichiers?: boolean;
   onProgress?: (done: number, total: number) => void;
 }): Promise<AuditReport> {
-  let snapshot: DataSnapshot;
+  let snapshot: WriteSnapshot;
   try {
-    snapshot = await loadSnapshot();
+    snapshot = await loadSnapshot({ forWrite: true });
   } catch (error) {
     throw new Error(`Lecture des données impossible : ${String(error)}`);
   }
@@ -693,7 +720,16 @@ export async function runDatabaseAudit(options?: {
       paiements: snapshot.paiements,
       depenses: snapshot.depenses,
     },
-    fichiers || inventaire ? { fichiers, inventaire } : undefined
+    {
+      ...(fichiers || inventaire ? { fichiers, inventaire } : {}),
+      raw: {
+        sheets: snapshot.sheets,
+        meta: snapshot.meta,
+        metaSheet: snapshot.metaSheet,
+        journal: snapshot.journal,
+        latestSchemaVersion: LATEST_SCHEMA_VERSION,
+      },
+    }
   );
 }
 

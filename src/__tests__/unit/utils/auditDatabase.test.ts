@@ -3,7 +3,13 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { auditDatabase, auditDatabaseReport, generateAuditHTML, type AuditData } from '@/utils/auditDatabase';
+import {
+  auditDatabase,
+  auditDatabaseReport,
+  generateAuditHTML,
+  type AuditData,
+  type AuditOptions,
+} from '@/utils/auditDatabase';
 import type { Prestation, Paiement, Depense } from '@/types';
 
 function baseData(): AuditData {
@@ -32,6 +38,50 @@ function baseData(): AuditData {
 
 function messages(data: AuditData): string[] {
   return auditDatabase(data).map((i) => i.message);
+}
+
+function rawAuditSnapshot(): NonNullable<AuditOptions['raw']> {
+  const sheet = (headers: string[], rows: unknown[][]) => ({
+    headers,
+    columns: Object.fromEntries(
+      headers.map((header, index) => [header.trim().toLowerCase(), index])
+    ),
+    rows,
+  });
+  const journalHeaders = [
+    'timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres',
+  ];
+  return {
+    sheets: {
+      Clients: sheet(
+        ['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id'],
+        [['Alice', 'alice@example.com', '', '', '', 'client-a']]
+      ),
+      TypeDePrestation: sheet(
+        ['nom', 'montant_suggere', 'id'],
+        [['Cours', 50, 'type-a']]
+      ),
+      Prestation: sheet(
+        ['date', 'nom_client', 'type_prestation', 'montant', 'paiement_id', 'associatif', 'notes', 'id'],
+        [['2026-01-10', 'Alice', 'Cours', 50, '2601100001', false, '', 'prestation-a']]
+      ),
+      Paiement: sheet(
+        ['reference', 'client', 'total', 'date_encaissement', 'mode_encaissement', 'facture', 'recu', 'notes', 'id'],
+        [['2601100001', 'Alice', 50, '2026-01-15', 'virement', '', '', '', 'payment-a']]
+      ),
+      Depense: sheet(
+        ['date', 'compte', 'montant', 'description', 'id'],
+        []
+      ),
+    },
+    meta: { schemaVersion: 6, lastPaiementReference: '2601100001' },
+    metaSheet: sheet(
+      ['key', 'value'],
+      [['schema_version', '6'], ['revision', '0'], ['last_paiement_reference', '2601100001']]
+    ),
+    journal: sheet(journalHeaders, []),
+    latestSchemaVersion: 6,
+  };
 }
 
 describe('auditDatabase', () => {
@@ -654,6 +704,114 @@ describe('auditDatabase', () => {
           .find((c) => c.categorie === 'Fichiers')!
           .checks.find((c) => c.id === 'fichiers_emplacement')
       ).toBeUndefined();
+    });
+  });
+
+  describe('raw spreadsheet checks', () => {
+    it('accepts consistent raw data without new issues', () => {
+      const report = auditDatabaseReport(baseData(), { raw: rawAuditSnapshot() });
+      expect(report.issues).toEqual([]);
+    });
+
+    it('warns when an amount cell is stored as text', () => {
+      const raw = rawAuditSnapshot();
+      raw.sheets.Prestation.rows[0][3] = '50';
+      expect(
+        auditDatabaseReport(baseData(), { raw }).issues.some(
+          (issue) => issue.message.includes('stocké comme texte')
+        )
+      ).toBe(true);
+    });
+
+    it('reports non-empty cells beyond a sheet header width as errors', () => {
+      const raw = rawAuditSnapshot();
+      raw.sheets.Prestation.rows[0].push('shifted');
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('dernière colonne d’en-tête')
+      );
+      expect(issue?.severity).toBe('erreur');
+    });
+
+    it('warns when a non-empty entity has no stable ID', () => {
+      const raw = rawAuditSnapshot();
+      raw.sheets.Prestation.rows[0][7] = '';
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('identifiant stable manquant')
+      );
+      expect(issue?.severity).toBe('avertissement');
+    });
+
+    it('reports duplicate stable IDs as errors', () => {
+      const raw = rawAuditSnapshot();
+      raw.sheets.TypeDePrestation.rows[0][2] = 'client-a';
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('Identifiant "client-a" dupliqué')
+      );
+      expect(issue?.severity).toBe('erreur');
+    });
+
+    it('warns when a prestation date follows its payment date', () => {
+      const data = baseData();
+      data.prestations[0].date = '2026-01-16';
+      const issue = auditDatabaseReport(data, { raw: rawAuditSnapshot() }).issues.find(
+        (item) => item.message.includes('date postérieure à l’encaissement')
+      );
+      expect(issue?.severity).toBe('avertissement');
+    });
+
+    it('rejects payment references that fail the payment ID validator', () => {
+      const data = baseData();
+      data.paiements[0].reference = '2613010001';
+      const issue = auditDatabaseReport(data, { raw: rawAuditSnapshot() }).issues.find(
+        (item) => item.message.includes('référence invalide')
+      );
+      expect(issue?.severity).toBe('erreur');
+    });
+
+    it('warns on duplicate headers', () => {
+      const raw = rawAuditSnapshot();
+      raw.sheets.Prestation.headers?.push('MONTANT');
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('en-tête "MONTANT" dupliqué')
+      );
+      expect(issue?.severity).toBe('avertissement');
+    });
+
+    it('warns on unknown headers', () => {
+      const raw = rawAuditSnapshot();
+      raw.sheets.Prestation.headers?.push('custom_field');
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('en-tête inconnu "custom_field"')
+      );
+      expect(issue?.severity).toBe('avertissement');
+    });
+
+    it('warns when the schema version is not current', () => {
+      const raw = rawAuditSnapshot();
+      raw.meta.schemaVersion = 5;
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('Version du schéma 5')
+      );
+      expect(issue?.severity).toBe('avertissement');
+    });
+
+    it('warns when a payment has more than one AJOUT journal entry', () => {
+      const raw = rawAuditSnapshot();
+      const row = ['2026-01-15T12:00:00Z', 'AJOUT', 'Paiement', '2601100001', '', '', ''];
+      raw.journal.rows.push(row, [...row]);
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('2 entrées AJOUT dans le journal')
+      );
+      expect(issue?.severity).toBe('avertissement');
+    });
+
+    it('rejects a payment reference beyond the stored counter', () => {
+      const raw = rawAuditSnapshot();
+      raw.meta.lastPaiementReference = '2601100000';
+      const issue = auditDatabaseReport(baseData(), { raw }).issues.find(
+        (item) => item.message.includes('supérieure au compteur')
+      );
+      expect(issue?.severity).toBe('erreur');
     });
   });
 });

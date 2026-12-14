@@ -7,9 +7,9 @@
 import type { Client, TypePrestation, Prestation, Paiement, Depense } from '@/types';
 import type { FileLinkResult, RepositoryFile } from '@/services/googleDocs';
 import { extractDriveFileId } from '@/utils/drive';
-import { MON_COMPTE, MODES_ENCAISSEMENT } from '@/constants';
+import { MON_COMPTE, MODES_ENCAISSEMENT, REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import { isValidISODate, getTodayISO, formatDateForDisplay } from '@/utils/dateFormatter';
-import { isValidEmail, isValidSIRET } from '@/utils/validators';
+import { isValidEmail, isValidPaiementID, isValidSIRET } from '@/utils/validators';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { amountsEqual, sumAmounts, toCents } from '@/utils/money';
 
@@ -106,6 +106,19 @@ export interface AuditOptions {
     missingFolders: ('facture' | 'recu')[];
     folders: Record<string, { path: string; kind: 'facture' | 'recu' }>;
   };
+  raw?: {
+    sheets: Record<string, AuditRawSheet>;
+    meta: { schemaVersion: number; lastPaiementReference: string };
+    metaSheet: AuditRawSheet;
+    journal: AuditRawSheet;
+    latestSchemaVersion: number;
+  };
+}
+
+export interface AuditRawSheet {
+  headers?: string[];
+  columns: Record<string, number>;
+  rows: unknown[][];
 }
 
 export function auditDatabaseReport(data: AuditData, options?: AuditOptions): AuditReport {
@@ -370,6 +383,267 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     CATEGORIES.FORMATS,
     CATEGORIES.COMPTES,
   ];
+
+  if (options?.raw) {
+    const raw = options.raw;
+    const rawSheets: Record<string, AuditRawSheet> = {
+      ...raw.sheets,
+      [SHEET_TABS.JOURNAL]: raw.journal,
+      _Meta: raw.metaSheet,
+    };
+    const amountColumns: Record<string, string[]> = {
+      [SHEET_TABS.TYPE_PRESTATION]: ['montant_suggere'],
+      [SHEET_TABS.PRESTATION]: ['montant'],
+      [SHEET_TABS.PAIEMENT]: ['total'],
+      [SHEET_TABS.DEPENSE]: ['montant'],
+    };
+    const knownHeaders: Record<string, Set<string>> = Object.fromEntries(
+      Object.entries(REQUIRED_COLUMNS).map(([sheet, columns]) => [
+        sheet,
+        new Set([...columns, 'id']),
+      ])
+    );
+    knownHeaders[SHEET_TABS.JOURNAL] = new Set([
+      'timestamp',
+      'action',
+      'entite',
+      'identifiant',
+      'description',
+      'avant',
+      'apres',
+    ]);
+    knownHeaders._Meta = new Set(['key', 'value']);
+
+    const chkRawAmountText = createCheck(
+      'raw_amount_text',
+      CATEGORIES.FORMATS,
+      'Les montants sont stockés comme nombres'
+    );
+    const chkRawShifted = createCheck(
+      'raw_shifted_cells',
+      CATEGORIES.FORMATS,
+      'Aucune donnée ne dépasse la largeur des en-têtes'
+    );
+    const chkRawMissingId = createCheck(
+      'raw_missing_id',
+      CATEGORIES.FORMATS,
+      'Chaque entité possède un identifiant stable'
+    );
+    const chkRawDuplicateId = createCheck(
+      'raw_duplicate_id',
+      CATEGORIES.DOUBLONS,
+      'Les identifiants stables sont uniques'
+    );
+    const chkRawDateOrder = createCheck(
+      'raw_prestation_payment_date',
+      CATEGORIES.COHERENCE,
+      'Les prestations précèdent leur date d’encaissement'
+    );
+    const chkRawPaymentReference = createCheck(
+      'raw_payment_reference',
+      CATEGORIES.FORMATS,
+      'Les références de paiement respectent leur format'
+    );
+    const chkRawDuplicateHeaders = createCheck(
+      'raw_duplicate_headers',
+      CATEGORIES.FORMATS,
+      'Les en-têtes sont uniques'
+    );
+    const chkRawUnknownHeaders = createCheck(
+      'raw_unknown_headers',
+      CATEGORIES.FORMATS,
+      'Les en-têtes sont reconnus'
+    );
+    const chkRawSchemaVersion = createCheck(
+      'raw_schema_version',
+      CATEGORIES.FORMATS,
+      'La version du schéma est à jour'
+    );
+    const chkRawJournalAdds = createCheck(
+      'raw_duplicate_payment_journal_adds',
+      CATEGORIES.DOUBLONS,
+      'Chaque paiement est créé une seule fois dans le journal'
+    );
+    const chkRawPaymentCounter = createCheck(
+      'raw_payment_reference_counter',
+      CATEGORIES.FORMATS,
+      'Le compteur de références couvre les paiements existants'
+    );
+
+    const isNonEmpty = (value: unknown) =>
+      value !== undefined && value !== null && String(value).trim() !== '';
+    const idLocations = new Map<string, string[]>();
+    for (const [sheetName, sheet] of Object.entries(rawSheets)) {
+      const headers = sheet.headers || [];
+      const headerWidth = headers.length;
+      for (const [rowIndex, row] of sheet.rows.entries()) {
+        const overflowIndex = row.findIndex(
+          (value, index) => index >= headerWidth && isNonEmpty(value)
+        );
+        if (overflowIndex >= 0) {
+          addIssue(
+            chkRawShifted,
+            erreur(
+              CATEGORIES.FORMATS,
+              `${sheetName}, ligne ${rowIndex + 2}: donnée présente après la dernière colonne d’en-tête`
+            )
+          );
+        }
+      }
+
+      const allowedHeaders = knownHeaders[sheetName];
+      const seenHeaders = new Set<string>();
+      headers.forEach((rawHeader, index) => {
+        const header = rawHeader.trim().toLowerCase();
+        if (!header) return;
+        if (seenHeaders.has(header)) {
+          addIssue(
+            chkRawDuplicateHeaders,
+            avertissement(
+              CATEGORIES.FORMATS,
+              `${sheetName}: en-tête "${rawHeader}" dupliqué (colonne ${index + 1})`
+            )
+          );
+        }
+        seenHeaders.add(header);
+        if (allowedHeaders && !allowedHeaders.has(header)) {
+          addIssue(
+            chkRawUnknownHeaders,
+            avertissement(CATEGORIES.FORMATS, `${sheetName}: en-tête inconnu "${rawHeader}"`)
+          );
+        }
+      });
+
+      for (const field of amountColumns[sheetName] || []) {
+        const column = sheet.columns[field];
+        if (column === undefined) continue;
+        sheet.rows.forEach((row, rowIndex) => {
+          const value = row[column];
+          if (typeof value === 'string' && value.trim()) {
+            addIssue(
+              chkRawAmountText,
+              avertissement(
+                CATEGORIES.FORMATS,
+                `${sheetName}, ligne ${rowIndex + 2}: le montant de "${field}" est stocké comme texte`
+              )
+            );
+          }
+        });
+      }
+
+      if (!(sheetName in amountColumns) && !(sheetName in raw.sheets)) continue;
+      const idColumn = sheet.columns.id;
+      sheet.rows.forEach((row, rowIndex) => {
+        if (!row.some(isNonEmpty)) return;
+        const id = idColumn === undefined ? '' : String(row[idColumn] ?? '').trim();
+        const location = `${sheetName}, ligne ${rowIndex + 2}`;
+        if (!id) {
+          addIssue(
+            chkRawMissingId,
+            avertissement(CATEGORIES.FORMATS, `${location}: identifiant stable manquant`)
+          );
+          return;
+        }
+        idLocations.set(id, [...(idLocations.get(id) || []), location]);
+      });
+    }
+    idLocations.forEach((locations, id) => {
+      if (locations.length > 1) {
+        addIssue(
+          chkRawDuplicateId,
+          erreur(CATEGORIES.DOUBLONS, `Identifiant "${id}" dupliqué dans ${locations.join(' et ')}`)
+        );
+      }
+    });
+
+    data.paiements.forEach((payment) => {
+      if (!isValidPaiementID(payment.reference)) {
+        addIssue(
+          chkRawPaymentReference,
+          erreur(CATEGORIES.FORMATS, `Paiement: référence invalide "${payment.reference}"`)
+        );
+      }
+    });
+    const paymentByReference = new Map(data.paiements.map((payment) => [payment.reference, payment]));
+    data.prestations.forEach((prestation) => {
+      const payment = paymentByReference.get(prestation.paiement_id || '');
+      if (
+        payment?.date_encaissement &&
+        isStrictISODate(prestation.date) &&
+        isStrictISODate(payment.date_encaissement) &&
+        prestation.date > payment.date_encaissement
+      ) {
+        addIssue(
+          chkRawDateOrder,
+          avertissement(
+            CATEGORIES.COHERENCE,
+            `${prestationLabel(prestation)}: date postérieure à l’encaissement du paiement ${payment.reference}`
+          )
+        );
+      }
+    });
+    if (raw.meta.schemaVersion !== raw.latestSchemaVersion) {
+      addIssue(
+        chkRawSchemaVersion,
+        avertissement(
+          CATEGORIES.FORMATS,
+          `Version du schéma ${raw.meta.schemaVersion}, version attendue ${raw.latestSchemaVersion}`
+        )
+      );
+    }
+
+    const journalActionColumn = raw.journal.columns.action;
+    const journalEntityColumn = raw.journal.columns.entite;
+    const journalIdColumn = raw.journal.columns.identifiant;
+    const paymentAddCounts = new Map<string, number>();
+    raw.journal.rows.forEach((row) => {
+      const action = String(row[journalActionColumn] ?? '').trim().toLowerCase();
+      const entity = String(row[journalEntityColumn] ?? '').trim().toLowerCase();
+      const reference = String(row[journalIdColumn] ?? '').trim();
+      if (action === 'ajout' && entity === 'paiement' && reference) {
+        paymentAddCounts.set(reference, (paymentAddCounts.get(reference) || 0) + 1);
+      }
+    });
+    paymentAddCounts.forEach((count, reference) => {
+      if (count > 1) {
+        addIssue(
+          chkRawJournalAdds,
+          avertissement(
+            CATEGORIES.DOUBLONS,
+            `Paiement ${reference}: ${count} entrées AJOUT dans le journal`
+          )
+        );
+      }
+    });
+    data.paiements.forEach((payment) => {
+      if (
+        isValidPaiementID(payment.reference) &&
+        payment.reference > raw.meta.lastPaiementReference
+      ) {
+        addIssue(
+          chkRawPaymentCounter,
+          erreur(
+            CATEGORIES.FORMATS,
+            `Paiement ${payment.reference}: référence supérieure au compteur ${raw.meta.lastPaiementReference || '(vide)'}`
+          )
+        );
+      }
+    });
+
+    allBuckets.push(
+      chkRawAmountText,
+      chkRawShifted,
+      chkRawMissingId,
+      chkRawDuplicateId,
+      chkRawDateOrder,
+      chkRawPaymentReference,
+      chkRawDuplicateHeaders,
+      chkRawUnknownHeaders,
+      chkRawSchemaVersion,
+      chkRawJournalAdds,
+      chkRawPaymentCounter
+    );
+  }
 
   // ============================================
   // Fichiers Drive (factures / reçus) — only when checked
