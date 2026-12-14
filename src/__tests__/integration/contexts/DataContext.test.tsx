@@ -305,10 +305,10 @@ describe('DataContext', () => {
         await result.current.addClient({ nom: 'Added during refresh', email: '' })
       })
 
-      expect(mockSheets.addClient).toHaveBeenCalledWith({
+      expect(mockMutations.addClient).toHaveBeenCalledWith({
         nom: 'Added during refresh',
         email: '',
-      })
+      }, expect.any(Boolean))
 
       await act(async () => {
         resolveBackgroundRefresh({
@@ -498,6 +498,68 @@ describe('DataContext', () => {
       })
 
       expect(mockDocs.trashDriveFile).toHaveBeenCalledWith('https://drive.google.com/file/new-facture')
+    })
+
+    it('refuses a receipt for an unencaissé payment before generating a PDF', async () => {
+      const { result } = await renderDataHook()
+      const payment = result.current.paiements.find((item) => !item.date_encaissement)!
+
+      await act(async () => {
+        await expect(result.current.generateRecuForPaiement(payment)).rejects.toThrow(
+          'Un reçu ne peut être généré que pour un paiement encaissé.'
+        )
+      })
+
+      expect(mockDocs.generateRecu).not.toHaveBeenCalled()
+      expect(mockMutations.setPaiementDocument).not.toHaveBeenCalled()
+    })
+
+    it('commits a generated facture URL through setPaiementDocument', async () => {
+      const { result } = await renderDataHook()
+      const payment = result.current.paiements.find((item) => !item.facture)!
+      const url = 'https://drive.google.com/file/committed-facture'
+      const snapshot = await mockSheets.loadSnapshot()
+      const paiements = snapshot.paiements.map((current) => (
+        current.reference === payment.reference
+          ? { ...current, facture: url }
+          : current
+      ))
+      mockMutations.setPaiementDocument.mockResolvedValueOnce({
+        snapshot: { ...snapshot, paiements } as unknown as WriteSnapshot,
+        result: undefined,
+      })
+      mockDocs.generateFacture.mockResolvedValueOnce(url)
+
+      await act(async () => {
+        await expect(result.current.generateFactureForPaiement(payment)).resolves.toBe(url)
+      })
+
+      expect(mockMutations.setPaiementDocument).toHaveBeenCalledWith(
+        payment,
+        'facture',
+        url,
+        true
+      )
+      expect(
+        result.current.paiements.find((current) => current.reference === payment.reference)?.facture
+      ).toBe(url)
+    })
+
+    it('throws for a facture when the payment client is unknown', async () => {
+      const { result } = await renderDataHook()
+      const payment = {
+        ...result.current.paiements.find((item) => !item.facture)!,
+        client: 'Unknown client',
+      }
+
+      await act(async () => {
+        await expect(result.current.generateFactureForPaiement(payment)).rejects.toThrow(
+          'Client introuvable pour ce paiement.'
+        )
+      })
+
+      expect(mockDocs.generateFacture).not.toHaveBeenCalled()
+      expect(mockMutations.setPaiementDocument).not.toHaveBeenCalled()
     })
   })
 

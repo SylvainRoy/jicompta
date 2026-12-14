@@ -76,6 +76,8 @@ This order matters: ConfigContext depends on AuthContext, DataContext depends on
 
 **Important**: Mutations require `dataReady`; while a snapshot is unavailable they throw before making a write request. Refreshes are generation-ordered, and a failed refresh preserves the last good data while marking it unavailable. `refreshAll()` reports its failure after updating state; `refreshClients()` and the other compatibility refresh methods all refresh the full snapshot. A stale entity triggers a refresh and is then rejected so the user can retry. When data is unavailable, `Layout` shows the error and a retry action.
 
+Sheets has no compare-and-set; a write from another device in the few-hundred-millisecond window between the revision re-read and `batchUpdate` cannot be detected.
+
 ## Google APIs Integration
 
 ### Services Layer (`src/services/`)

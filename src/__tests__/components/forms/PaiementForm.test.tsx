@@ -171,7 +171,10 @@ describe('PaiementForm', () => {
     await user.selectOptions(screen.getByLabelText(/Client/), 'Dupont SARL')
     await user.click(screen.getByRole('checkbox'))
 
-    expect(screen.getAllByText('Montant illisible')).toHaveLength(2)
+    expect(screen.getByText('Total du paiement:').parentElement).toHaveTextContent(
+      'Montant illisible'
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('Montant illisible')
     expect(screen.getByRole('button', { name: /Créer le paiement/ })).toBeDisabled()
   })
 
