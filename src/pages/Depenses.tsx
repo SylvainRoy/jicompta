@@ -18,6 +18,7 @@ import { useSortConfig, compareValues } from '@/hooks/useSortConfig';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
 import { matchesSearch } from '@/utils/search';
+import { sumAmounts } from '@/utils/money';
 
 export default function Depenses() {
   const {
@@ -75,7 +76,7 @@ export default function Depenses() {
 
   // Calculate total
   const totalDepenses = useMemo(() => {
-    return filteredDepenses.reduce((sum, depense) => sum + depense.montant, 0);
+    return sumAmounts(filteredDepenses.map((depense) => depense.montant));
   }, [filteredDepenses]);
 
   // Handlers

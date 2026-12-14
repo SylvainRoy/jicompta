@@ -19,7 +19,7 @@ npx vitest run src/__tests__/path/to/file.test.ts  # Run a specific test file
 
 This is a **fully client-side application** with no backend server. All data is stored in the user's Google Drive:
 
-- **Data storage**: Google Sheets (4 tabs: Clients, TypeDePrestation, Prestation, Paiement)
+- **Data storage**: Google Sheets (5 business tabs: Clients, TypeDePrestation, Prestation, Paiement, Depense)
 - **PDF generation**: Google Docs templates → PDF export → Drive storage
 - **Authentication**: Google OAuth 2.0 (implicit flow, access tokens only)
 - **Configuration**: Auto-detected from Drive + cached in localStorage
@@ -65,15 +65,15 @@ This order matters: ConfigContext depends on AuthContext, DataContext depends on
 1. `AuthContext` initializes → loads token from localStorage → validates with Google
 2. `ConfigContext` initializes → loads config from localStorage
 3. `DataContext` useEffect triggers when `isAuthenticated && isConfigured` → calls `refreshAll()`
-4. `refreshAll()` runs schema migrations if needed → fetches all sheets in parallel → updates state
+4. `refreshAll()` runs schema migrations if needed → loads one validated snapshot of all business sheets → updates state
 
 **On User Action** (e.g., add client):
 1. User submits form → calls `addClient(client)` from DataContext
 2. `addClient()` → `sheetsService.addClient()` → Google Sheets API append
-3. After successful API call → `refreshClients()` → refetch all clients
+3. After successful API call → `refreshClients()` → refetches the full snapshot
 4. State updates → React re-renders
 
-**Important**: All mutations follow the pattern: API call → refresh → update state. This ensures data consistency with Google Sheets.
+**Important**: All mutations require `dataReady`; while a snapshot is unavailable they throw before making an API call. Refreshes are generation-ordered, and a failed refresh preserves the last good data while marking it unavailable. `refreshAll()` reports its failure after updating state; `refreshClients()` and the other compatibility refresh methods all refresh the full snapshot. When data is unavailable, `Layout` shows the error and a retry action.
 
 ## Google APIs Integration
 
@@ -97,7 +97,7 @@ The app can automatically detect existing setups or create new ones:
 
 **Auto-Setup Flow** (`googleSetup.ts::autoSetup()`):
 1. Create `Comptabilite/` folder structure
-2. Create `Compta` spreadsheet with 4 tabs + headers
+2. Create `Compta` spreadsheet with 5 business tabs + headers and the `fr_FR` locale
 3. Create invoice and receipt templates in `Modeles/`
 4. Return `SetupConfig` with all new IDs
 
@@ -106,6 +106,8 @@ The app can automatically detect existing setups or create new ones:
 **Row indexing**: Row 1 = headers, data starts at row 2. When calling API functions with `rowIndex`, use 0-based indexing (0 = first data row = row 2 in sheet).
 
 **Header-based column resolution**: The app reads column names from the header row and maps data by name, not position. This ensures compatibility across app versions and resilience to column reordering. See `readSheetWithHeaders()` and `getColumnMap()` in `googleSheets.ts`.
+
+Business data is loaded with one `values:batchGet` request. Required headers are validated before the snapshot is exposed; reads use `UNFORMATTED_VALUE` and whole-sheet ranges so values do not depend on the spreadsheet's display locale.
 
 **Sheets structure**:
 - `Clients`: nom, email, telephone, adresse, numero_siret
@@ -161,7 +163,7 @@ Use utilities:
 
 ### Currency Formatting
 
-**Storage**: JavaScript number (decimal)
+**Storage**: JavaScript number (decimal); sums and equality comparisons use integer cents via `src/utils/money.ts`
 **Display**: French format with space separator and € symbol (e.g., `1 234,56 €`)
 
 Use `formatCurrency(amount)` utility for all currency displays.

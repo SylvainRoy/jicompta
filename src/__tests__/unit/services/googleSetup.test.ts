@@ -11,6 +11,7 @@ import {
   addRepository,
   removeRepository,
   checkExistingSetup,
+  createSpreadsheet,
   createBackup,
   listBackups,
   deleteBackup,
@@ -84,6 +85,36 @@ describe('googleSetup service', () => {
     it('throws when specific key is empty', () => {
       localStorage.setItem('jicompta_config', JSON.stringify({ ...mockConfig, templateRecuId: '' }))
       expect(() => getConfigValue('templateRecuId')).toThrow("Configuration value 'templateRecuId' not found")
+    })
+  })
+
+  describe('createSpreadsheet', () => {
+    it('sets the spreadsheet locale to fr_FR', async () => {
+      let creationBody: { properties?: { locale?: string }; sheets?: { properties?: { sheetId: number } }[] } = {}
+      server.use(
+        http.post(SHEETS_BASE, async ({ request }) => {
+          creationBody = await request.json()
+          return HttpResponse.json({
+            spreadsheetId: 'new-spreadsheet',
+            sheets: creationBody.sheets?.map((_, sheetId) => ({ properties: { sheetId } })),
+          })
+        }),
+        http.post(/\/v4\/spreadsheets\/[^/]+\/values:batchUpdate$/, () =>
+          HttpResponse.json({})
+        ),
+        http.post(/\/v4\/spreadsheets\/[^/]+:batchUpdate$/, () =>
+          HttpResponse.json({})
+        ),
+        http.get(`${DRIVE_BASE}/files/new-spreadsheet`, () =>
+          HttpResponse.json({ parents: [] })
+        ),
+        http.patch(`${DRIVE_BASE}/files/new-spreadsheet`, () =>
+          HttpResponse.json({})
+        )
+      )
+
+      await expect(createSpreadsheet('folder-id')).resolves.toBe('new-spreadsheet')
+      expect(creationBody.properties?.locale).toBe('fr_FR')
     })
   })
 

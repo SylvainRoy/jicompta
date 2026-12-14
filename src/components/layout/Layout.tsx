@@ -7,6 +7,8 @@ import Header from './Header';
 import Sidebar from './Sidebar';
 import { ToastContainer } from '@/components/common/Toast';
 import { useNotification } from '@/contexts/NotificationContext';
+import { useData } from '@/contexts/DataContext';
+import Button from '@/components/common/Button';
 
 interface LayoutProps {
   children: ReactNode;
@@ -14,6 +16,7 @@ interface LayoutProps {
 
 export default function Layout({ children }: LayoutProps) {
   const { notifications, removeNotification } = useNotification();
+  const { dataReady, error, refreshAll } = useData();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   return (
@@ -44,7 +47,17 @@ export default function Layout({ children }: LayoutProps) {
 
         {/* Main Content - Only this panel scrolls */}
         <main className="flex-1 px-3 py-4 sm:p-6 xl:p-8 overflow-y-auto overflow-x-hidden">
-          <div className="max-w-7xl mx-auto w-full">{children}</div>
+          <div className="max-w-7xl mx-auto w-full">
+            {!dataReady && error && (
+              <div role="alert" className="mb-4 flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-red-800 sm:flex-row sm:items-center sm:justify-between">
+                <p>Données non chargées : {error}. Les modifications sont bloquées.</p>
+                <Button onClick={() => void refreshAll().catch(() => {})} variant="secondary">
+                  Réessayer
+                </Button>
+              </div>
+            )}
+            {children}
+          </div>
         </main>
       </div>
 
