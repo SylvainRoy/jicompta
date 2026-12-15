@@ -7,8 +7,11 @@ import { loadAuthData } from './googleAuth';
 import { REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import { auditDatabaseReport, type AuditReport } from '@/utils/auditDatabase';
 import {
+  columnLetter,
+  appendJournalEntry,
   clearColumnMapCache,
   loadSnapshot,
+  logErrorEntry,
   parseSnapshotValues,
   toCellData,
   type DataSheetTab,
@@ -16,6 +19,7 @@ import {
   type WriteSnapshot,
 } from './googleSheets';
 import { withWriteLock } from './writeLock';
+import { createJournalAction, JOURNAL_COLUMNS, journalValues } from './journal';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -269,8 +273,8 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
       values: [['date', 'compte', 'montant', 'description', 'id']],
     },
     {
-      range: 'Journal!A1:G1',
-      values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']],
+      range: `Journal!A1:${columnLetter(JOURNAL_COLUMNS.length - 1)}1`,
+      values: [[...JOURNAL_COLUMNS]],
     },
     {
       range: '_Meta!A1:B5',
@@ -727,6 +731,7 @@ const MIGRATIONS: Migration[] = [
       const identifierColumn = journalHeaders.indexOf('identifiant');
       if (entityColumn >= 0 && identifierColumn >= 0) {
         for (const row of journalRows.slice(1)) {
+          if (row[journalHeaders.indexOf('niveau')] === 'DETAIL' || row[journalHeaders.indexOf('statut')] === 'ÉCHEC') continue;
           if (String(row[entityColumn] ?? '').trim().toLowerCase() !== 'paiement') continue;
           const reference = String(row[identifierColumn] ?? '').trim();
           if (/^\d{10}$/.test(reference)) validReferences.push(reference);
@@ -771,6 +776,38 @@ const MIGRATIONS: Migration[] = [
           data: updates,
         });
       }
+    },
+  },
+  {
+    version: 7,
+    name: 'group_journal_actions',
+    run: async (spreadsheetId: string) => {
+      const range = `/${spreadsheetId}/values/Journal`;
+      const response = await sheetsRequest(range);
+      const rows: unknown[][] = response.values || [];
+      const headers = (rows[0] || []).map((value) => String(value).trim().toLowerCase());
+      const missing = JOURNAL_COLUMNS.filter((column) => !headers.includes(column));
+      if (!missing.length) return;
+      const start = rows.reduce((width, row) => Math.max(width, row.length), 0);
+      const end = start + missing.length;
+      const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
+      const journal = spreadsheet.sheets?.find((sheet: any) => sheet.properties.title === 'Journal');
+      if (!journal) throw new Error('Feuille Journal introuvable.');
+      const { sheetId, gridProperties } = journal.properties;
+      const requests: Record<string, unknown>[] = [];
+      if (gridProperties && gridProperties.columnCount < end) {
+        requests.push({
+          appendDimension: { sheetId, dimension: 'COLUMNS', length: end - gridProperties.columnCount },
+        });
+      }
+      requests.push({
+        updateCells: {
+          range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: start, endColumnIndex: end },
+          rows: [{ values: missing.map(toCellData) }],
+          fields: 'userEnteredValue',
+        },
+      });
+      await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', { requests });
     },
   },
 ];
@@ -896,6 +933,21 @@ export async function getSafeMode(spreadsheetId: string): Promise<boolean> {
  * Write the safe mode flag to the _Meta sheet (shared across devices).
  */
 export async function setSafeMode(spreadsheetId: string, enabled: boolean): Promise<void> {
+  const context = createJournalAction('Modifier le mode sécurisé', 'Paramètres');
+  try {
+    await writeSafeMode(spreadsheetId, enabled);
+    await appendJournalEntry({
+      action: 'MODIFICATION', entite: 'Base de données', identifiant: 'Mode sécurisé',
+      description: enabled ? 'Mode sécurisé activé' : 'Mode sécurisé désactivé',
+      avant: null, apres: { 'Mode sécurisé': enabled },
+    }, context, 'OK', spreadsheetId);
+  } catch (error) {
+    await logErrorEntry('Base de données', 'Mode sécurisé', 'Impossible de modifier le mode sécurisé.', undefined, context, spreadsheetId);
+    throw error;
+  }
+}
+
+async function writeSafeMode(spreadsheetId: string, enabled: boolean): Promise<void> {
   await ensureMetaSheet(spreadsheetId);
   const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B')}`);
   const rows = response.values || [];
@@ -948,6 +1000,23 @@ export async function verifyEnvironmentAccess(
  * Refuses to run migrations if the backup cannot be created.
  */
 export async function runMigrations(spreadsheetId: string): Promise<void> {
+  const context = createJournalAction('Mettre à jour le schéma', 'Automatique');
+  try {
+    const previousVersion = await migrateSpreadsheet(spreadsheetId);
+    if (previousVersion !== undefined) {
+      await appendJournalEntry({
+        action: 'MODIFICATION', entite: 'Base de données', identifiant: 'Schéma',
+        description: `Mise à jour du schéma de la version ${previousVersion} à la version ${LATEST_SCHEMA_VERSION}`,
+        avant: { version: previousVersion }, apres: { version: LATEST_SCHEMA_VERSION },
+      }, context, 'OK', spreadsheetId);
+    }
+  } catch (error) {
+    await logErrorEntry('Base de données', 'Schéma', error instanceof Error ? error.message : 'Échec de la migration.', undefined, context, spreadsheetId);
+    throw error;
+  }
+}
+
+async function migrateSpreadsheet(spreadsheetId: string): Promise<number | undefined> {
   await ensureMetaSheet(spreadsheetId);
   await verifyEnvironmentAccess(spreadsheetId);
 
@@ -983,6 +1052,7 @@ export async function runMigrations(spreadsheetId: string): Promise<void> {
 
   // Invalidate column map cache since migrations may have changed sheet structure
   clearColumnMapCache();
+  return currentVersion;
 }
 
 /**
@@ -1497,6 +1567,7 @@ export async function restoreFromBackup(
   currentSpreadsheetId: string,
   hostname?: string
 ): Promise<Backup> {
+  const context = createJournalAction('Restaurer une sauvegarde', 'Paramètres');
   return withWriteLock(async () => {
     await verifyEnvironmentAccess(currentSpreadsheetId, hostname);
     await verifyEnvironmentAccess(backupId, hostname);
@@ -1630,17 +1701,15 @@ export async function restoreFromBackup(
     if (journalSheetId === undefined) {
       throw new Error('Feuille Journal introuvable dans le dépôt actuel.');
     }
-    const journalWidth = Math.max(
-      current.journal.headers?.length || 0,
-      Math.max(...Object.values(current.journal.columns), -1) + 1
-    );
-    const journalRow = new Array(journalWidth).fill('');
-    const journalEntry: Record<string, string> = {
-      timestamp: new Date().toISOString(),
+    const journalEntry = {
+      ...context,
+      niveau: 'ACTION',
+      statut: 'OK',
+      revision: current.meta.revision + 1,
       action: 'MODIFICATION',
       entite: 'Base de données',
       identifiant: backupId,
-      description: `Restauration de la sauvegarde ${backupId}; sauvegarde de sécurité ${safetyBackup.name}`,
+      description: `Restauration d’une sauvegarde · sauvegarde de sécurité : ${safetyBackup.name}`,
       avant: JSON.stringify({ revision: current.meta.revision }),
       apres: JSON.stringify({
         revision: current.meta.revision + 1,
@@ -1648,14 +1717,10 @@ export async function restoreFromBackup(
         safetyBackup: safetyBackup.id,
       }),
     };
-    Object.entries(journalEntry).forEach(([field, value]) => {
-      const column = current.journal.columns[field];
-      if (column !== undefined) journalRow[column] = value;
-    });
     requests.push({
       appendCells: {
         sheetId: journalSheetId,
-        rows: [{ values: journalRow.map(toCellData) }],
+        rows: [{ values: journalValues(journalEntry, current.journal.columns).map(toCellData) }],
         fields: 'userEnteredValue',
       },
     });
@@ -1671,6 +1736,9 @@ export async function restoreFromBackup(
     );
     clearColumnMapCache();
     return safetyBackup;
+  }).catch(async (error) => {
+    await logErrorEntry('Base de données', backupId, error instanceof Error ? error.message : 'Échec de la restauration.', undefined, context, currentSpreadsheetId);
+    throw error;
   });
 }
 

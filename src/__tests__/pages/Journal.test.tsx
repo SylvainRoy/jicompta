@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Journal from '@/pages/Journal'
+import { MemoryRouter } from 'react-router-dom'
 import type { JournalLogEntry } from '@/types'
 
 // ---------------------------------------------------------------------------
@@ -60,11 +61,38 @@ describe('Journal page', () => {
     await waitFor(() =>
       expect(screen.getByText(/Céline Kessler/)).toBeInTheDocument()
     )
+    expect(screen.getAllByText('Ancien format', { selector: 'span' })).toHaveLength(2)
 
     const searchInput = screen.getByPlaceholderText('Rechercher dans le journal...')
     await user.type(searchInput, 'Celine')
 
     expect(screen.getAllByText(/Céline Kessler/).length).toBeGreaterThanOrEqual(1)
     expect(screen.queryByText(/Dupont SARL/)).not.toBeInTheDocument()
+  })
+
+  it('groups details under the action and filters by status and origin', async () => {
+    const user = userEvent.setup()
+    const header: JournalLogEntry = {
+      ...entries[0], entite: 'Paiement', identifiant: '2606100001', avant: null, apres: null,
+      description: 'Paiement créé', action_id: 'payment', niveau: 'ACTION', operation: 'Créer un paiement',
+      origine: 'Paiement', statut: 'OK', utilisateur: 'test@example.com', appareil: 'Chrome / Android',
+    }
+    mockGetJournal.mockResolvedValue({ data: [
+      { ...header, niveau: 'DETAIL', entite: 'Prestation', description: 'Rattachement du conseil' },
+      header,
+      { ...header, action_id: 'failure', statut: 'ÉCHEC', origine: 'Paramètres', description: 'Restauration refusée' },
+    ] })
+    render(<MemoryRouter><Journal /></MemoryRouter>)
+    expect(await screen.findByText('Paiement créé')).toBeInTheDocument()
+    expect(screen.queryByText(/Rattachement du conseil/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Voir les détails' }))
+    expect(screen.getByText(/Rattachement du conseil/)).toBeInTheDocument()
+    expect(screen.getAllByText(/Chrome \/ Android/)).toHaveLength(2)
+    await user.selectOptions(screen.getByLabelText('Origine'), 'Paiement')
+    expect(screen.queryByText('Restauration refusée')).not.toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Origine'), '')
+    await user.selectOptions(screen.getByLabelText('Statut'), 'ÉCHEC')
+    expect(screen.getByText('Restauration refusée')).toBeInTheDocument()
+    expect(screen.queryByText('Paiement créé')).not.toBeInTheDocument()
   })
 })

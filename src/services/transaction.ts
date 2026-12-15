@@ -4,6 +4,7 @@ import { auditDatabaseReport } from '@/utils/auditDatabase';
 import { getConfigValue, LATEST_SCHEMA_VERSION } from './googleSetup';
 import {
   loadSnapshot,
+  logErrorEntry,
   sheetsRequest,
   toCellData,
   type ColumnMap,
@@ -11,6 +12,9 @@ import {
   type WriteSnapshot,
 } from './googleSheets';
 import { withWriteLock } from './writeLock';
+import { createJournalAction, journalValues, type JournalActionContext } from './journal';
+import { formatCurrency } from '@/utils/currencyFormatter';
+import { formatDateForDisplay } from '@/utils/dateFormatter';
 export { withWriteLock } from './writeLock';
 
 export type DataSheet =
@@ -307,16 +311,21 @@ function journalRow(
   const before = operation.kind === 'insert'
     ? null
     : dataRowObject(sheet.rows[operation.rowIndex], sheet.columns);
-  const after = operation.kind === 'clear'
+  const after: Record<string, unknown> | null = operation.kind === 'clear'
     ? null
     : operation.kind === 'insert'
       ? { ...operation.values, id: generatedId }
       : { ...before, ...operation.values };
+  const values = after ?? before;
+  const identifiant = operation.sheet === 'Prestation' && values
+    ? `${values.nom_client} · ${values.type_prestation} · ${formatDateForDisplay(String(values.date))} · ${formatCurrency(Number(values.montant))}`
+    : operation.sheet === 'Depense' && values
+      ? `${values.description} · ${values.compte} · ${formatDateForDisplay(String(values.date))} · ${formatCurrency(Number(values.montant))}`
+    : operation.journal.identifiant;
   return {
-    timestamp: new Date().toISOString(),
     action: operation.journal.action,
     entite: operation.journal.entite,
-    identifiant: operation.journal.identifiant,
+    identifiant,
     description: operation.journal.description,
     avant: before ? JSON.stringify(before) : '',
     apres: after ? JSON.stringify(after) : '',
@@ -328,10 +337,11 @@ function buildRequests(
   operations: Op[],
   meta: Record<string, string>,
   nextRevision: number,
-  txId: string
+  context: JournalActionContext
 ): Record<string, unknown>[] {
   const requests: Record<string, unknown>[] = [];
-  const journalRows: Record<string, unknown>[][] = [];
+  const journalRows: Record<string, unknown>[] = [];
+  const metadata = { ...context, statut: 'OK', revision: nextRevision };
 
   for (const operation of operations) {
     const columns = snapshot.sheets[operation.sheet].columns;
@@ -382,20 +392,22 @@ function buildRequests(
         operation,
         operation.kind === 'insert' ? String(operation.values.id) : undefined
       );
-      const fullRow = new Array(headerWidth(snapshot.journal.columns)).fill('');
-      for (const [key, value] of Object.entries(row)) {
-        const column = snapshot.journal.columns[key];
-        if (column !== undefined) fullRow[column] = value;
-      }
-      journalRows.push(fullRow);
+      journalRows.push(row);
     }
   }
 
   if (journalRows.length) {
+    const primary = journalRows.find((row) => row.entite === context.origine) ?? journalRows[0];
+    const { action, entite, identifiant, description } = primary;
+    const details = journalRows.map((row) => ({ ...metadata, ...row, niveau: 'DETAIL' }));
+    const rows = snapshot.journal.columns.action_id === undefined ? details : [
+      { ...metadata, niveau: 'ACTION', action, entite, identifiant, description },
+      ...details,
+    ];
     requests.push({
       appendCells: {
         sheetId: snapshot.sheetIds.Journal,
-        rows: journalRows.map((row) => ({ values: row.map(toCellData) })),
+        rows: rows.map((row) => ({ values: journalValues(row, snapshot.journal.columns).map(toCellData) })),
         fields: 'userEnteredValue',
       },
     });
@@ -408,7 +420,7 @@ function buildRequests(
   requests.push(updateCellsRequest(snapshot.sheetIds._Meta, revisionRow, 1, [nextRevision]));
 
   const missingMetaRows: unknown[][] = [];
-  for (const [key, value] of Object.entries({ ...meta, last_tx_id: txId })) {
+  for (const [key, value] of Object.entries({ ...meta, last_tx_id: context.action_id })) {
     const rowIndex = snapshot.meta.rowIndexByKey[key.toLowerCase()];
     if (rowIndex === undefined) {
       missingMetaRows.push([key, value]);
@@ -429,9 +441,9 @@ function buildRequests(
   return requests;
 }
 
-async function readCurrentMetaValue(key: string): Promise<string | undefined> {
+async function readCurrentMetaValue(key: string, spreadsheetId?: string): Promise<string | undefined> {
   const response = await sheetsRequest<{ values?: unknown[][] }>(
-    `/values/${encodeURIComponent('_Meta!A1:B')}?valueRenderOption=UNFORMATTED_VALUE`
+    `/values/${encodeURIComponent('_Meta!A1:B')}?valueRenderOption=UNFORMATTED_VALUE`, 'GET', undefined, spreadsheetId
   );
   let row: unknown[] | undefined;
   (response.values || []).forEach((entry) => {
@@ -465,11 +477,15 @@ function prepareOperations(snapshot: WriteSnapshot, operations: Op[]): Op[] {
 
 export async function runTransaction<T>(
   build: (snapshot: WriteSnapshot) => TxPlan<T>,
-  opts: { safeMode: boolean }
+  opts: { safeMode: boolean; operation?: string; origine?: string; context?: JournalActionContext; logFailure?: boolean }
 ): Promise<{ snapshot: WriteSnapshot; result: T }> {
+  const transactionSpreadsheetId = getConfigValue('spreadsheetId');
+  const context = opts.context ?? createJournalAction(opts.operation ?? 'Modification', opts.origine ?? 'Application');
   return withWriteLock(async () => {
-    const transactionSpreadsheetId = getConfigValue('spreadsheetId');
     for (let attempt = 0; attempt < 3; attempt++) {
+      if (getConfigValue('spreadsheetId') !== transactionSpreadsheetId) {
+        throw new TransactionRejectedError('Le dépôt a changé pendant la modification. Réessayez.');
+      }
       const snapshot = await loadSnapshot({ forWrite: true });
       if (snapshot.meta.schemaVersion > LATEST_SCHEMA_VERSION) {
         throw new TransactionRejectedError(
@@ -510,17 +526,16 @@ export async function runTransaction<T>(
       }
 
       const nextRevision = snapshot.meta.revision + 1;
-      const txId = crypto.randomUUID();
-      const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision, txId);
+      const requests = buildRequests(snapshot, operations, plan.meta || {}, nextRevision, context);
       if (getConfigValue('spreadsheetId') !== transactionSpreadsheetId) {
         throw new TransactionRejectedError('Le dépôt a changé pendant la modification. Réessayez.');
       }
       try {
-        await sheetsRequest(':batchUpdate', 'POST', { requests });
+        await sheetsRequest(':batchUpdate', 'POST', { requests }, transactionSpreadsheetId);
       } catch (error) {
         if (!isAmbiguousWriteFailure(error)) throw error;
-        const observedTxId = await readCurrentMetaValue('last_tx_id').catch(() => undefined);
-        if (observedTxId !== txId) throw error;
+        const observedTxId = await readCurrentMetaValue('last_tx_id', transactionSpreadsheetId).catch(() => undefined);
+        if (observedTxId !== context.action_id) throw error;
       }
 
       try {
@@ -532,5 +547,11 @@ export async function runTransaction<T>(
     }
 
     throw new TransactionRejectedError("Conflit d'écriture avec un autre appareil. Réessayez.");
+  }).catch(async (error) => {
+    if (opts.logFailure !== false && !(error instanceof CommittedRefreshError)) {
+      const message = error instanceof Error ? error.message : 'La modification a échoué.';
+      await logErrorEntry(context.origine, '', message, undefined, context, transactionSpreadsheetId);
+    }
+    throw error;
   });
 }

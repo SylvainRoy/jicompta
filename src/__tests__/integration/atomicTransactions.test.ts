@@ -27,6 +27,7 @@ import {
   TransactionRejectedError,
 } from '@/services/transaction';
 import { clearColumnMapCache, loadSnapshot, setRetryBaseDelay } from '@/services/googleSheets';
+import { JOURNAL_COLUMNS } from '@/services/journal';
 
 const CLIENT_HEADERS = ['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id'];
 const TYPE_HEADERS = ['nom', 'montant_suggere', 'id'];
@@ -52,15 +53,7 @@ const PAIEMENT_HEADERS = [
   'id',
 ];
 const DEPENSE_HEADERS = ['date', 'compte', 'montant', 'description', 'id'];
-const JOURNAL_HEADERS = [
-  'timestamp',
-  'action',
-  'entite',
-  'identifiant',
-  'description',
-  'avant',
-  'apres',
-];
+const JOURNAL_HEADERS = [...JOURNAL_COLUMNS];
 
 type Cell = string | number | boolean;
 type Row = Cell[];
@@ -116,7 +109,7 @@ function seedSheets(
   emulator.setSheet('Depense', DEPENSE_HEADERS, []);
   emulator.setSheet('Journal', JOURNAL_HEADERS, []);
   emulator.setSheet('_Meta', ['key', 'value'], [
-    ['schema_version', '6'],
+    ['schema_version', '7'],
     ['revision', '0'],
     ['last_paiement_reference', options.lastReference || ''],
   ]);
@@ -160,7 +153,10 @@ describe('atomic transactions', () => {
       appendCells?: { sheetId: number };
     }[];
     expect(requests.filter((request) => request.appendCells)).toHaveLength(3);
-    expect(emulator.raw('Journal')).toHaveLength(3);
+    const journal = emulator.raw('Journal').slice(1);
+    expect(journal.map((row) => row[8])).toEqual(['ACTION', 'DETAIL', 'DETAIL']);
+    expect(new Set(journal.map((row) => row[7]))).toEqual(new Set([journal[0][7]]));
+    expect(journal[0].slice(9, 14)).toEqual(['Créer un paiement', 'Paiement', 'OK', 1, 'test@example.com']);
     expect(emulator.raw('Paiement')).toHaveLength(2);
     expect(emulator.raw('Paiement')[1][0]).toMatch(/^\d{10}$/);
     expect(emulator.raw('Prestation')[1][4]).toBe(emulator.raw('Paiement')[1][0]);
@@ -191,12 +187,22 @@ describe('atomic transactions', () => {
 
     expect(nextPayment.result).toBe('2604080002');
     expect(emulator.raw('Journal')
-      .filter((row) => row[1] === 'AJOUT' && row[2] === 'Paiement')
+      .filter((row) => row[1] === 'AJOUT' && row[2] === 'Paiement' && row[8] === 'ACTION')
       .map((row) => row[3])).toEqual(['2604080001', '2604080002']);
   });
 
   it('rolls back a payment and all prestation links when the atomic batch is rejected', async () => {
     const snapshot = await loadSnapshot({ forWrite: true });
+    let attemptedActionId: unknown;
+    emulator.beforeRequest(async (request) => {
+      if (!request.url.endsWith(':batchUpdate')) return;
+      const { requests } = await request.clone().json() as { requests: {
+        appendCells?: { rows: { values: { userEnteredValue?: { stringValue?: string } }[] }[] };
+      }[] };
+      attemptedActionId ??= requests.find((item) =>
+        item.appendCells?.rows[0].values[8]?.userEnteredValue?.stringValue === 'ACTION'
+      )?.appendCells?.rows[0].values[7].userEnteredValue?.stringValue;
+    });
     emulator.failNextBatchUpdate(400);
 
     await expect(addPaiement(
@@ -208,6 +214,11 @@ describe('atomic transactions', () => {
     expect(emulator.raw('Paiement')).toHaveLength(1);
     expect(emulator.raw('Prestation')[1][4]).toBe('');
     expect(emulator.raw('_Meta')[2][1]).toBe('0');
+    const failed = emulator.raw('Journal')[1];
+    expect(failed[4]).toContain('Injected 400 failure');
+    expect(failed[7]).toMatch(/^[a-f0-9-]{36}$/);
+    expect(failed[7]).toBe(attemptedActionId);
+    expect(failed.slice(8, 12)).toEqual(['ACTION', 'Créer un paiement', 'Paiement', 'ÉCHEC']);
   });
 
   it.each(['Mon compte', 'MON COMPTE', 'Món compte', 'MÓN COMPTE'])(
@@ -216,7 +227,7 @@ describe('atomic transactions', () => {
       await expect(addClient({ nom, email: '' }, false)).rejects.toBeInstanceOf(
         TransactionRejectedError
       );
-      expect(emulator.batchUpdateCalls).toHaveLength(0);
+      expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
     }
   );
 
@@ -226,7 +237,7 @@ describe('atomic transactions', () => {
       await expect(addClient({ nom, email: '' }, false)).rejects.toBeInstanceOf(
         TransactionRejectedError
       );
-      expect(emulator.batchUpdateCalls).toHaveLength(0);
+      expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
     }
   );
 
@@ -237,7 +248,7 @@ describe('atomic transactions', () => {
       await expect(updateClient(original, { ...original, nom }, false)).rejects.toBeInstanceOf(
         TransactionRejectedError
       );
-      expect(emulator.batchUpdateCalls).toHaveLength(0);
+      expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
     }
   );
 
@@ -251,7 +262,7 @@ describe('atomic transactions', () => {
     await expect(
       updateClient(original, { ...original, nom: 'client b' }, false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('allows a client to keep its name without cascading reference updates', async () => {
@@ -287,7 +298,7 @@ describe('atomic transactions', () => {
       await expect(
         addTypePrestation({ nom, montant_suggere: 100 }, false)
       ).rejects.toBeInstanceOf(TransactionRejectedError);
-      expect(emulator.batchUpdateCalls).toHaveLength(0);
+      expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
     }
   );
 
@@ -296,7 +307,7 @@ describe('atomic transactions', () => {
     await expect(deleteTypePrestation(type, false)).rejects.toBeInstanceOf(
       TransactionRejectedError
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('deletes a type with no prestation references', async () => {
@@ -306,7 +317,7 @@ describe('atomic transactions', () => {
     await deleteTypePrestation(type, false);
 
     expect(emulator.raw('TypeDePrestation')[1].slice(0, 3)).toEqual(['', '', '']);
-    expect(emulator.raw('Journal')).toHaveLength(2);
+    expect(emulator.raw('Journal')).toHaveLength(3);
     expect(emulator.batchUpdateCalls).toHaveLength(1);
   });
 
@@ -320,7 +331,7 @@ describe('atomic transactions', () => {
     await expect(
       updateTypePrestation(original, { ...original, nom: 'atelier' }, false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it.each([
@@ -368,14 +379,14 @@ describe('atomic transactions', () => {
     await expect(addPrestation(prestation, false)).rejects.toBeInstanceOf(
       TransactionRejectedError
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses adding a type with a non-positive suggested amount without writing', async () => {
     await expect(
       addTypePrestation({ nom: 'New type', montant_suggere: 0 }, false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses updating a prestation to a non-positive amount without writing', async () => {
@@ -383,7 +394,7 @@ describe('atomic transactions', () => {
     await expect(
       updatePrestation(original, { ...original, montant: 0 }, false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses updating a prestation linked in the fresh snapshot without writing', async () => {
@@ -395,7 +406,7 @@ describe('atomic transactions', () => {
     await expect(
       updatePrestation(original, { ...original, montant: 150 }, false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses deleting a prestation linked in the fresh snapshot without writing', async () => {
@@ -407,7 +418,7 @@ describe('atomic transactions', () => {
     await expect(deletePrestation(original, false)).rejects.toBeInstanceOf(
       TransactionRejectedError
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses a payment containing an associatif prestation without writing', async () => {
@@ -421,7 +432,7 @@ describe('atomic transactions', () => {
     await expect(
       addPaiement({ client: 'Client A' }, [prestation], false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses a payment whose prestation belongs to another client without writing', async () => {
@@ -437,7 +448,7 @@ describe('atomic transactions', () => {
     await expect(
       addPaiement({ client: 'Client A' }, [original], false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses selecting the same prestation twice without writing', async () => {
@@ -446,7 +457,7 @@ describe('atomic transactions', () => {
     await expect(
       addPaiement({ client: 'Client A' }, [prestation, prestation], false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses a payment for an unknown client without writing', async () => {
@@ -454,14 +465,14 @@ describe('atomic transactions', () => {
     await expect(
       addPaiement({ client: 'Unknown client' }, [prestation], false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses a payment with no selected prestations without writing', async () => {
     await expect(
       addPaiement({ client: 'Client A' }, [], false)
     ).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses deleting a client referenced only by a payment without writing', async () => {
@@ -474,7 +485,7 @@ describe('atomic transactions', () => {
     await expect(deleteClient(client, false)).rejects.toBeInstanceOf(
       TransactionRejectedError
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses deleting a client referenced only by an expense without writing', async () => {
@@ -487,7 +498,7 @@ describe('atomic transactions', () => {
     await expect(deleteClient(client, false)).rejects.toBeInstanceOf(
       TransactionRejectedError
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('preserves custom columns beyond Z when updating prestations and payments', async () => {
@@ -559,7 +570,7 @@ describe('atomic transactions', () => {
     await expect(updatePrestation(linked, { ...linked, montant: 150 }, false)).rejects.toThrow(
       'rattachée à un paiement'
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(2);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(2);
   });
 
   it('repairs a prestation when its unreadable amount is unchanged in the fresh snapshot', async () => {
@@ -630,7 +641,7 @@ describe('atomic transactions', () => {
     await expect(deleteClient(client, false)).rejects.toThrow(
       'Ce client est référencé par des prestations, paiements ou dépenses.'
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('changes only allowed payment fields and refuses clearing encaissement when a receipt exists', async () => {
@@ -662,7 +673,7 @@ describe('atomic transactions', () => {
       date_encaissement: '',
       notes: 'New notes',
     }, false)).rejects.toThrow('https://drive.google.com/file/recu-a');
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
 
     await updatePaiement(original, {
       ...original,
@@ -715,7 +726,7 @@ describe('atomic transactions', () => {
       'message',
       'Un document facture existe déjà : https://drive.google.com/file/existing'
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses to set a receipt for a payment that is not encaissé', async () => {
@@ -733,7 +744,7 @@ describe('atomic transactions', () => {
       )
     ).rejects.toThrow('Un reçu ne peut être généré que pour un paiement encaissé.');
 
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('rejects a payment when a selected prestation amount is not finite and names it', async () => {
@@ -759,7 +770,7 @@ describe('atomic transactions', () => {
       'Le montant de la prestation « Conseil illisible » est illisible.'
     );
     expect(emulator.raw('Paiement')).toHaveLength(1);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('rejects a prestation that became linked after selection', async () => {
@@ -771,7 +782,7 @@ describe('atomic transactions', () => {
     await expect(
       addPaiement({ client: 'Client A' }, [snapshot.prestations[0]], false)
     ).rejects.toBeInstanceOf(StaleDataError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
     expect(emulator.raw('Paiement')).toHaveLength(1);
     expect(emulator.raw('_Meta')[2][1]).toBe('0');
   });
@@ -812,7 +823,7 @@ describe('atomic transactions', () => {
     expect(concurrentPaymentAdded).toBe(true);
     expect(emulator.raw('Paiement')).toHaveLength(2);
     expect(emulator.raw('Prestation')[1][4]).toBe('2604080001');
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('refuses expenses for unknown accounts before appending', async () => {
@@ -823,7 +834,7 @@ describe('atomic transactions', () => {
       description: 'Frais',
     }, false)).rejects.toThrow("n'existe pas");
     expect(emulator.raw('Depense')).toHaveLength(1);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('does not reuse a payment reference after deletion', async () => {
@@ -947,17 +958,17 @@ describe('atomic transactions', () => {
     expect(emulator.raw('Paiement')[1][1]).toBe('Nouvelle Cliente');
     expect(emulator.raw('Depense')[1][1]).toBe('Nouvelle Cliente');
     expect(emulator.batchUpdateCalls).toHaveLength(1);
-    expect(emulator.raw('Journal')).toHaveLength(5);
+    expect(emulator.raw('Journal')).toHaveLength(6);
     const requests = emulator.batchUpdateCalls[0].requests as {
       appendCells?: { rows?: unknown[] };
     }[];
     expect(requests.filter((request) => request.appendCells)).toHaveLength(2);
     expect(
       requests.find((request) => request.appendCells)?.appendCells?.rows
-    ).toHaveLength(4);
+    ).toHaveLength(5);
   });
 
-  it('journals a type rename once per changed row in the same batch', async () => {
+  it('journals a type rename as one action with a detail per changed row in the same batch', async () => {
     resetSheets({
       prestations: [
         ['2026-04-08', 'Client A', 'Conseil', 100, '', false, '', 'prestation-a'],
@@ -977,14 +988,18 @@ describe('atomic transactions', () => {
       'Formation',
       'Formation',
     ]);
-    expect(emulator.raw('Journal')).toHaveLength(4);
+    const journal = emulator.raw('Journal').slice(1);
+    expect(journal.map((row) => row[8])).toEqual(['ACTION', 'DETAIL', 'DETAIL', 'DETAIL']);
+    expect(journal[0][4]).toContain('Formation');
+    expect(journal[2][3]).toContain('Client A');
+    expect(new Set(journal.map((row) => row[7])).size).toBe(1);
     expect(emulator.batchUpdateCalls).toHaveLength(1);
     const requests = emulator.batchUpdateCalls[0].requests as {
       appendCells?: { rows?: unknown[] };
     }[];
     expect(
       requests.find((request) => request.appendCells)?.appendCells?.rows
-    ).toHaveLength(3);
+    ).toHaveLength(4);
   });
 
   it('refuses stale updates and protects against row replacement', async () => {
@@ -1053,7 +1068,7 @@ describe('atomic transactions', () => {
     await expect(addClient({ nom: 'No commit', email: '' }, false)).rejects.toThrow(
       "Conflit d'écriture avec un autre appareil. Réessayez."
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('rejects a transaction if its configured spreadsheet changes before the batch', async () => {
@@ -1076,7 +1091,7 @@ describe('atomic transactions', () => {
       'Le dépôt a changé pendant la modification. Réessayez.'
     );
 
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('recovers from an apply-then-network-error without duplicating rows', async () => {
@@ -1218,7 +1233,7 @@ describe('atomic transactions', () => {
     await expect(addClient({ nom: 'Schema blocked', email: '' }, false)).rejects.toBeInstanceOf(
       TransactionRejectedError
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
 
     clearColumnMapCache();
     emulator = new SheetsEmulator();
@@ -1241,7 +1256,7 @@ describe('atomic transactions', () => {
       }],
       result: undefined,
     }), { safeMode: true })).rejects.toBeInstanceOf(TransactionRejectedError);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('detects an additional occurrence of an audit error already present in the snapshot', async () => {
@@ -1264,7 +1279,7 @@ describe('atomic transactions', () => {
     }), { safeMode: true })).rejects.toThrow(
       'Modification refusée, elle introduirait des incohérences'
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('deletes by entity ID after a failed refresh and reordered rows, preserving encaissé payments', async () => {
@@ -1291,7 +1306,7 @@ describe('atomic transactions', () => {
     await expect(deletePaiement(outcome.snapshot.paiements[0], true)).rejects.toThrow(
       'Un paiement encaissé ne peut pas être supprimé.'
     );
-    expect(emulator.batchUpdateCalls).toHaveLength(1);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(1);
     expect(emulator.raw('Paiement')[2][8]).toBe('paid-id');
   });
 });

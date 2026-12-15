@@ -112,7 +112,7 @@ function seedSheets(emu: SheetsEmulator, prestationRows: (string | number)[][]) 
   emu.setSheet('Depense', DEPENSE_HEADERS, [])
   emu.setSheet('Journal', JOURNAL_HEADERS, [])
   emu.setSheet('_Meta', ['key', 'value'], [
-    ['schema_version', '6'],
+    ['schema_version', '7'],
     ['revision', '0'],
     ['last_paiement_reference', ''],
   ])

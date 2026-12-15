@@ -12,7 +12,8 @@ import {
   previewBackup, restoreFromBackup, deleteBackup, LATEST_SCHEMA_VERSION, getEnvironment, loadRepositories, removeRepository,
   type Backup, type BackupPreview, type SetupConfig,
 } from '@/services/googleSetup';
-import { runDatabaseAudit, logAudit } from '@/services/googleSheets';
+import { runDatabaseAudit, logAudit, logErrorEntry } from '@/services/googleSheets';
+import { createJournalAction } from '@/services/journal';
 import { openAuditReportInNewTab, type AuditReport } from '@/utils/auditDatabase';
 import Button from '@/components/common/Button';
 import { formatDateForDisplay } from '@/utils/dateFormatter';
@@ -184,6 +185,7 @@ export default function Settings() {
   };
 
   const handleAudit = async () => {
+    const context = createJournalAction('Audit', 'Paramètres');
     setIsAuditing(true);
     try {
       info('Audit de la base de données en cours...');
@@ -199,10 +201,11 @@ export default function Settings() {
         warning(`Audit terminé : ${report.errorCount} erreur(s), ${report.warningCount} avertissement(s) (${report.passedChecks}/${report.totalChecks} vérifications valides)`);
       }
 
-      await logAudit(report);
+      await logAudit(report, undefined, { context, spreadsheetId: config?.spreadsheetId });
       openAuditReportInNewTab(report, config?.folderName || 'Dépôt');
     } catch (error) {
       console.error('Audit failed:', error);
+      void logErrorEntry('Audit', 'Base de données', error instanceof Error ? error.message : 'Échec de l’audit.', undefined, context, config?.spreadsheetId);
       notifyError(error instanceof Error ? error.message : 'Échec de l\'audit de la base de données');
     } finally {
       setIsAuditing(false);

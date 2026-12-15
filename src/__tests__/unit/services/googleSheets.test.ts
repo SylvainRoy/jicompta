@@ -434,6 +434,9 @@ describe('googleSheets service', () => {
         http.get(`${SHEETS_BASE}/:id`, () => HttpResponse.json({
           sheets: [{ properties: { sheetId: 17, title: 'Journal' } }],
         })),
+        http.get(`${SHEETS_BASE}/:id/values/Journal!1:1`, () => HttpResponse.json({
+          values: [['timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres']],
+        })),
         http.post(`${SHEETS_BASE}/:id\\:batchUpdate`, async ({ request }) => {
           capturedBody = await request.json()
           return HttpResponse.json({ replies: [{}] })

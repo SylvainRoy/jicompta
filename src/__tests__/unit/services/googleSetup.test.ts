@@ -481,6 +481,7 @@ describe('googleSetup service', () => {
                 { properties: { title: 'Prestation', sheetId: 2 } },
                 { properties: { title: '_Meta', sheetId: 99 } },
                 { properties: { title: 'Depense', sheetId: 5 } },
+                { properties: { title: 'Journal', sheetId: 6 } },
               ],
             })
           }
@@ -550,6 +551,7 @@ describe('googleSetup service', () => {
         ],
       }
       let valuesBatchUpdateCalls = 0
+      let journalHeaderWrites = 0
       const columnIndex = (letters: string) =>
         letters.split('').reduce((result, letter) => result * 26 + letter.charCodeAt(0) - 64, 0) - 1
       const applyValues = (range: string, values: unknown[][]) => {
@@ -594,6 +596,20 @@ describe('googleSetup service', () => {
           for (const update of body.data || []) applyValues(update.range, update.values)
           return HttpResponse.json({})
         }),
+        http.post(`${SHEETS_BASE}/:id\\:batchUpdate`, async ({ request }) => {
+          const body = await request.json() as { requests: Array<{ updateCells?: {
+            range: { startColumnIndex: number }
+            rows: Array<{ values: Array<{ userEnteredValue: { stringValue: string } }> }>
+          } }> }
+          for (const { updateCells } of body.requests) {
+            if (!updateCells) continue
+            journalHeaderWrites++
+            updateCells.rows[0].values.forEach(({ userEnteredValue }, index) => {
+              grids.Journal[0][updateCells.range.startColumnIndex + index] = userEnteredValue.stringValue
+            })
+          }
+          return HttpResponse.json({})
+        }),
         http.post(`${DRIVE_BASE}/files/:id/copy`, () =>
           HttpResponse.json({ id: 'backup-id', createdTime: new Date().toISOString() })
         )
@@ -614,6 +630,9 @@ describe('googleSetup service', () => {
       expect(['Clients', 'TypeDePrestation', 'Prestation', 'Paiement', 'Depense']
         .map((title) => grids[title][1][grids[title][0].length - 1])).toEqual(idsAfterFirstRun)
       expect(grids.Clients[0].filter((header) => header === 'id')).toHaveLength(1)
+      expect(grids.Journal[0].slice(7)).toEqual(['action_id', 'niveau', 'operation', 'origine', 'statut', 'revision', 'utilisateur', 'appareil'])
+      expect(grids.Journal[1][3]).toBe('2601010005')
+      expect(journalHeaderWrites).toBe(1)
       spy.mockRestore()
     })
   })

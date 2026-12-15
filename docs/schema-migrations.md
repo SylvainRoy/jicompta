@@ -164,6 +164,7 @@ clients.push({
 | 4 | `add_journal_sheet` | Adds the `Journal` sheet used for mutation audit entries |
 | 5 | `add_environment_to_meta` | Adds the environment setting to `_Meta` |
 | 6 | `add_ids_and_counters` | Adds stable `id` columns to all five business sheets, assigns IDs to non-empty rows, and adds `_Meta.revision` and `_Meta.last_paiement_reference`. Seeds the payment-reference counter from valid 10-digit references in `Paiement` and `Journal`. |
+| 7 | `group_journal_actions` | Appends `action_id`, `niveau`, `operation`, `origine`, `statut`, `revision`, `utilisateur` and `appareil` to Journal. Existing rows are unchanged. |
 
 Migration 6 is idempotent: it preserves existing IDs and non-empty counter values, fills only missing IDs, and seeds an absent or blank payment counter. New spreadsheets are created with the same IDs, metadata keys, and headers.
 

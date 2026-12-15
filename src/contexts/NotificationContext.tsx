@@ -6,7 +6,6 @@
 import { createContext, useContext, useState, useCallback, ReactNode } from 'react';
 import type { Notification, NotificationType } from '@/types';
 import { NOTIFICATION_DURATION } from '@/constants';
-import * as sheetsService from '@/services/googleSheets';
 
 interface NotificationContextValue {
   notifications: Notification[];
@@ -56,10 +55,7 @@ export function NotificationProvider({ children }: NotificationProviderProps) {
   );
 
   const success = useCallback((message: string) => addNotification('success', message), [addNotification]);
-  const error = useCallback((message: string) => {
-    sheetsService.logErrorEntry('Application', 'Erreur', message);
-    return addNotification('error', message);
-  }, [addNotification]);
+  const error = useCallback((message: string) => addNotification('error', message), [addNotification]);
   const warning = useCallback((message: string) => addNotification('warning', message), [addNotification]);
   const info = useCallback((message: string, persistent = false): string => {
     return addNotification('info', message, persistent ? 0 : undefined);

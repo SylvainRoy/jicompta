@@ -6,12 +6,13 @@
  */
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import { ROUTES } from '@/constants';
 import * as sheetsService from '@/services/googleSheets';
 import { useAuth } from '@/contexts/AuthContext';
 import { useConfig } from '@/contexts/ConfigContext';
 import { useNotification } from '@/contexts/NotificationContext';
 import type { JournalLogEntry, JournalAction } from '@/types';
-import { formatDateTimeForDisplay } from '@/utils/dateFormatter';
 import { matchesSearch } from '@/utils/search';
 import Loading from '@/components/common/Loading';
 import EmptyState from '@/components/common/EmptyState';
@@ -113,15 +114,15 @@ interface FieldChange {
 function getChanges(entry: JournalLogEntry): FieldChange[] {
   const { action, avant, apres } = entry;
 
-  if ((action === 'AJOUT' || action === 'AUDIT') && apres) {
+  if ((action === 'AJOUT' || action === 'AUDIT' || action === 'ERREUR' || !avant) && apres) {
     return Object.entries(apres)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .filter(([key, v]) => (!entry.action_id || key !== 'id') && v !== null && v !== undefined && v !== '')
       .map(([field, v]) => ({ field, avant: '', apres: v }));
   }
 
   if (action === 'SUPPRESSION' && avant) {
     return Object.entries(avant)
-      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .filter(([key, v]) => (!entry.action_id || key !== 'id') && v !== null && v !== undefined && v !== '')
       .map(([field, v]) => ({ field, avant: v, apres: '' }));
   }
 
@@ -129,6 +130,7 @@ function getChanges(entry: JournalLogEntry): FieldChange[] {
     const keys = new Set([...Object.keys(avant), ...Object.keys(apres)]);
     const changes: FieldChange[] = [];
     keys.forEach((field) => {
+      if (entry.action_id && field === 'id') return;
       const before = avant[field];
       const after = apres[field];
       if (String(before ?? '') !== String(after ?? '')) {
@@ -142,9 +144,9 @@ function getChanges(entry: JournalLogEntry): FieldChange[] {
 }
 
 /** Group entries by calendar day (newest day first; entries already newest-first) */
-function groupByDay(entries: JournalLogEntry[]): { key: string; label: string; entries: JournalLogEntry[] }[] {
-  const groups: { key: string; label: string; entries: JournalLogEntry[] }[] = [];
-  const byKey = new Map<string, JournalLogEntry[]>();
+function groupByDay<T extends JournalLogEntry>(entries: T[]): { key: string; label: string; entries: T[] }[] {
+  const groups: { key: string; label: string; entries: T[] }[] = [];
+  const byKey = new Map<string, T[]>();
 
   for (const entry of entries) {
     const date = new Date(entry.timestamp);
@@ -179,7 +181,37 @@ function groupByDay(entries: JournalLogEntry[]): { key: string; label: string; e
   return groups;
 }
 
-type ActionFilter = 'tous' | JournalAction;
+const PAGE_SIZE = 30;
+
+function operationLabel(entry: JournalLogEntry) {
+  return entry.operation || ACTION_LABELS[entry.action];
+}
+
+function groupActions(entries: JournalLogEntry[]) {
+  const details = new Map<string, JournalLogEntry[]>();
+  for (const entry of entries) {
+    if (!entry.action_id || entry.niveau !== 'DETAIL') continue;
+    const group = details.get(entry.action_id) ?? [];
+    group.unshift(entry);
+    details.set(entry.action_id, group);
+  }
+  const actionIds = new Set(entries.filter((entry) => entry.niveau === 'ACTION').map((entry) => entry.action_id));
+  return entries.flatMap((entry, index) => {
+    if (entry.niveau === 'DETAIL' && actionIds.has(entry.action_id)) return [];
+    return [{
+      ...entry,
+      key: entry.niveau === 'ACTION' && entry.action_id ? entry.action_id : `row-${index}`,
+      details: entry.niveau === 'ACTION' && entry.action_id ? details.get(entry.action_id) ?? [entry] : [entry],
+    }];
+  });
+}
+
+function entityLink(entry: JournalLogEntry) {
+  if (entry.entite === 'Paiement' && entry.action !== 'SUPPRESSION' && /^\d{9,10}$/.test(entry.identifiant)) {
+    return `${ROUTES.PAIEMENTS}?viewPayment=${encodeURIComponent(entry.identifiant)}`;
+  }
+  return null;
+}
 
 export default function Journal() {
   const { isAuthenticated } = useAuth();
@@ -189,9 +221,11 @@ export default function Journal() {
   const [entries, setEntries] = useState<JournalLogEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
-  const [actionFilter, setActionFilter] = useState<ActionFilter>('tous');
-  const [entiteFilter, setEntiteFilter] = useState<string>('tous');
-  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [operationFilter, setOperationFilter] = useState('');
+  const [originFilter, setOriginFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(0);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const loadJournal = useCallback(async () => {
     setIsLoading(true);
@@ -199,6 +233,8 @@ export default function Journal() {
       const response = await sheetsService.getJournal();
       if (response.error) throw new Error(response.error);
       setEntries(response.data);
+      setPage(0);
+      setExpanded(new Set());
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Impossible de charger le journal';
       notifyError(message);
@@ -213,30 +249,24 @@ export default function Journal() {
     }
   }, [isAuthenticated, isConfigured, loadJournal]);
 
-  // Entity types actually present, for the filter dropdown
-  const entiteOptions = useMemo(() => {
-    const set = new Set<string>();
-    entries.forEach((e) => e.entite && set.add(e.entite));
-    return Array.from(set).sort();
-  }, [entries]);
+  const actions = useMemo(() => groupActions(entries), [entries]);
+  const operations = [...new Set(actions.map(operationLabel))].filter(Boolean).sort();
+  const origins = [...new Set(actions.flatMap((entry) => entry.origine ? [entry.origine] : []))].sort();
 
   const filtered = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return entries.filter((e) => {
-      if (actionFilter !== 'tous' && e.action !== actionFilter) return false;
-      if (entiteFilter !== 'tous' && e.entite !== entiteFilter) return false;
-      if (q) {
-        if (!matchesSearch(searchQuery, e.description, e.identifiant, entiteLabel(e.entite))) {
-          return false;
-        }
-      }
-      return true;
+    return actions.filter((entry) => {
+      if (operationFilter && operationLabel(entry) !== operationFilter) return false;
+      if (originFilter && entry.origine !== originFilter) return false;
+      if (statusFilter && (entry.statut ?? 'Ancien format') !== statusFilter) return false;
+      return !searchQuery.trim() || [entry, ...entry.details].some((e) =>
+        matchesSearch(searchQuery, e.description, e.identifiant, entiteLabel(e.entite), e.operation, e.utilisateur)
+      );
     });
-  }, [entries, searchQuery, actionFilter, entiteFilter]);
+  }, [actions, searchQuery, operationFilter, originFilter, statusFilter]);
 
-  const groups = useMemo(() => groupByDay(filtered), [filtered]);
+  const groups = groupByDay(filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE));
 
-  const toggleExpanded = (index: number) => {
+  const toggleExpanded = (index: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(index)) next.delete(index);
@@ -284,34 +314,22 @@ export default function Journal() {
           <div className="flex flex-col gap-3 mb-6">
             <SearchBar
               value={searchQuery}
-              onChange={setSearchQuery}
+              onChange={(value) => { setSearchQuery(value); setPage(0); }}
               placeholder="Rechercher dans le journal..."
             />
             <div className="flex flex-wrap gap-3">
-              <select
-                value={actionFilter}
-                onChange={(e) => setActionFilter(e.target.value as ActionFilter)}
-                className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-              >
-                <option value="tous">Toutes les actions</option>
-                <option value="AJOUT">Ajouts</option>
-                <option value="MODIFICATION">Modifications</option>
-                <option value="SUPPRESSION">Suppressions</option>
-                <option value="AUDIT">Audits</option>
-                <option value="ERREUR">Erreurs</option>
-              </select>
-              <select
-                value={entiteFilter}
-                onChange={(e) => setEntiteFilter(e.target.value)}
-                className="px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-              >
-                <option value="tous">Tous les éléments</option>
-                {entiteOptions.map((ent) => (
-                  <option key={ent} value={ent}>
-                    {entiteLabel(ent)}
-                  </option>
-                ))}
-              </select>
+              {[
+                { label: 'Opération', value: operationFilter, set: setOperationFilter, options: operations },
+                { label: 'Origine', value: originFilter, set: setOriginFilter, options: origins },
+                { label: 'Statut', value: statusFilter, set: setStatusFilter, options: ['OK', 'ÉCHEC', 'Ancien format'] },
+              ].map(({ label, value, set, options }) => (
+                <select key={label} aria-label={label} value={value}
+                  onChange={(e) => { set(e.target.value); setPage(0); }}
+                  className="px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                  <option value="">{label} : tout</option>
+                  {options.map((option) => <option key={option} value={option}>{entiteLabel(option)}</option>)}
+                </select>
+              ))}
             </div>
           </div>
 
@@ -331,12 +349,11 @@ export default function Journal() {
                   </h2>
                   <div className="bg-white rounded-lg shadow divide-y divide-gray-100">
                     {group.entries.map((entry) => {
-                      // Stable index into the filtered list for expand state
-                      const globalIndex = filtered.indexOf(entry);
-                      const changes = getChanges(entry);
-                      const isOpen = expanded.has(globalIndex);
+                      const isOpen = expanded.has(entry.key);
+                      const hasDetails = entry.details.some((detail) => detail.niveau === 'DETAIL' || getChanges(detail).length > 0);
+                      const link = entityLink(entry);
                       return (
-                        <div key={globalIndex} className="p-4">
+                        <div key={entry.key} className="p-4">
                           <div className="flex items-start gap-3">
                             <span
                               className={`mt-1.5 w-2.5 h-2.5 rounded-full flex-shrink-0 ${ACTION_DOT[entry.action]}`}
@@ -347,20 +364,26 @@ export default function Journal() {
                                 <span
                                   className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${ACTION_BADGE[entry.action]}`}
                                 >
-                                  {ACTION_LABELS[entry.action]}
+                                  {operationLabel(entry)}
                                 </span>
-                                <span className="text-xs text-gray-500">{entiteLabel(entry.entite)}</span>
+                                <span className="text-xs text-gray-500">{entry.origine ? entiteLabel(entry.origine) : entiteLabel(entry.entite)}</span>
+                                <span className="text-xs text-gray-500">{entry.statut ?? 'Ancien format'}</span>
                                 <span className="text-xs text-gray-400">
-                                  · {formatDateTimeForDisplay(entry.timestamp)}
+                                  · {new Date(entry.timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                                 </span>
                               </div>
                               <p className="text-gray-900">{entry.description}</p>
+                              {link && <Link className="text-sm text-blue-600" to={link}>Paiement {entry.identifiant}</Link>}
+                              {(entry.utilisateur || entry.appareil) && (
+                                <p className="text-xs text-gray-500">{[entry.utilisateur, entry.appareil].filter(Boolean).join(' · ')}</p>
+                              )}
 
-                              {changes.length > 0 && (
+                              {hasDetails && (
                                 <>
                                   <button
                                     type="button"
-                                    onClick={() => toggleExpanded(globalIndex)}
+                                    aria-expanded={isOpen}
+                                    onClick={() => toggleExpanded(entry.key)}
                                     className="mt-2 text-sm text-blue-600 hover:text-blue-800 font-medium"
                                   >
                                     {isOpen ? 'Masquer les détails' : 'Voir les détails'}
@@ -368,31 +391,36 @@ export default function Journal() {
 
                                   {isOpen && (
                                     <div className="mt-3 rounded-lg bg-gray-50 p-3 space-y-2">
-                                      {changes.map((change) => (
-                                        <div key={change.field} className="text-sm">
-                                          <span className="font-medium text-gray-700">
-                                            {fieldLabel(change.field)} :
-                                          </span>{' '}
-                                          {entry.action === 'MODIFICATION' ? (
-                                            <span className="text-gray-600">
-                                              <span className="line-through text-gray-400">
-                                                {displayValue(change.avant)}
-                                              </span>{' '}
-                                              → <span className="text-gray-900">{displayValue(change.apres)}</span>
-                                            </span>
-                                          ) : Array.isArray(entry.action === 'SUPPRESSION' ? change.avant : change.apres) ? (
-                                            <ul className="mt-1 ml-4 list-disc space-y-1 text-gray-800">
-                                              {((entry.action === 'SUPPRESSION' ? change.avant : change.apres) as unknown[]).map((item, idx) => (
-                                                <li key={idx}>{displayValue(item)}</li>
-                                              ))}
-                                            </ul>
-                                          ) : (
-                                            <span className="text-gray-900">
-                                              {displayValue(
-                                                entry.action === 'SUPPRESSION' ? change.avant : change.apres
-                                              )}
-                                            </span>
+                                      {entry.details.map((detail, index) => (
+                                        <div key={index} className="space-y-1">
+                                          {entry.niveau === 'ACTION' && detail.niveau === 'DETAIL' && (
+                                            <p className="text-sm font-medium">{detail.description} · {detail.identifiant}</p>
                                           )}
+                                          {getChanges(detail).map((change) => (
+                                            <div key={change.field} className="text-sm">
+                                              <span className="font-medium text-gray-700">
+                                                {fieldLabel(change.field)} :
+                                              </span>{' '}
+                                              {detail.action === 'MODIFICATION' && detail.avant ? (
+                                                <span className="text-gray-600">
+                                                  <span className="line-through text-gray-400">
+                                                    {displayValue(change.avant)}
+                                                  </span>{' '}
+                                                  → <span className="text-gray-900">{displayValue(change.apres)}</span>
+                                                </span>
+                                              ) : Array.isArray(detail.action === 'SUPPRESSION' ? change.avant : change.apres) ? (
+                                                <ul className="mt-1 ml-4 list-disc space-y-1 text-gray-800">
+                                                  {((detail.action === 'SUPPRESSION' ? change.avant : change.apres) as unknown[]).map((item, idx) => (
+                                                    <li key={idx}>{displayValue(item)}</li>
+                                                  ))}
+                                                </ul>
+                                              ) : (
+                                                <span className="text-gray-900">
+                                                  {displayValue(detail.action === 'SUPPRESSION' ? change.avant : change.apres)}
+                                                </span>
+                                              )}
+                                            </div>
+                                          ))}
                                         </div>
                                       ))}
                                     </div>
@@ -407,6 +435,13 @@ export default function Journal() {
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+          {filtered.length > PAGE_SIZE && (
+            <div className="flex items-center justify-center gap-4 mt-6">
+              <Button variant="secondary" disabled={page === 0} onClick={() => setPage(page - 1)}>Précédent</Button>
+              <span>Page {page + 1} sur {Math.ceil(filtered.length / PAGE_SIZE)}</span>
+              <Button variant="secondary" disabled={(page + 1) * PAGE_SIZE >= filtered.length} onClick={() => setPage(page + 1)}>Suivant</Button>
             </div>
           )}
         </>
