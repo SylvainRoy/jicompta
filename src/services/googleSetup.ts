@@ -3,7 +3,7 @@
  * Automatically creates all required Google Drive resources for a new user
  */
 
-import { loadAuthData } from './googleAuth';
+import { getServiceAccessToken, getServiceRuntime } from './runtime';
 import { REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import { auditDatabaseReport, type AuditReport } from '@/utils/auditDatabase';
 import {
@@ -77,14 +77,14 @@ interface SheetsFormatRequest {
  * Make a request to Google Sheets API
  */
 async function sheetsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<GoogleSheetsResponse> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   const url = `${SHEETS_API_BASE}${endpoint}`;
   const options: RequestInit = {
     method,
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
   };
@@ -110,14 +110,14 @@ async function sheetsRequest(endpoint: string, method: string = 'GET', body?: un
  * Make a request to Google Drive API
  */
 async function driveRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<GoogleDriveResponse | null> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   const url = `${DRIVE_API_BASE}${endpoint}`;
   const options: RequestInit = {
     method,
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
   };
@@ -152,14 +152,14 @@ async function driveRequest(endpoint: string, method: string = 'GET', body?: unk
  * Make a request to Google Docs API
  */
 async function docsRequest<T = unknown>(endpoint: string, method: string = 'GET', body?: unknown): Promise<T> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   const url = `${DOCS_API_BASE}${endpoint}`;
   const options: RequestInit = {
     method,
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
   };
@@ -1028,6 +1028,9 @@ export async function verifyEnvironmentAccess(
   spreadsheetId: string,
   hostname?: string
 ): Promise<void> {
+  const runtime = getServiceRuntime();
+  if (runtime) return runtime.verifyEnvironmentAccess(spreadsheetId);
+
   // In automated test suites (Vitest), if no explicit hostname parameter was passed,
   // skip default ambient hostname check to allow test mocks to execute freely.
   if (typeof process !== 'undefined' && process.env.NODE_ENV === 'test' && hostname === undefined) {
@@ -1243,6 +1246,9 @@ export async function autoSetup(
  * Load config from localStorage
  */
 export function loadConfig(): SetupConfig | null {
+  const runtime = getServiceRuntime();
+  if (runtime) return runtime.loadConfig();
+
   const stored = localStorage.getItem('jicompta_config');
   if (!stored) return null;
 
@@ -1358,6 +1364,8 @@ export interface BackupPreview {
 interface BackupSnapshot {
   snapshot: ReturnType<typeof parseSnapshotValues>;
   valuesByTab: Partial<Record<DataSheetTab, unknown[][]>>;
+  metaValues?: unknown[][];
+  journalValues?: unknown[][];
   meta: { schemaVersion: number; lastPaiementReference: string };
   metaSheet: SnapshotSheet;
   journal: SnapshotSheet;
@@ -1406,7 +1414,7 @@ async function readSpreadsheetRevision(spreadsheetId: string): Promise<number> {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
+export async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
   const spreadsheet = await sheetsRequest(
     `/${encodeURIComponent(backupId)}?fields=sheets.properties(title)`
   );
@@ -1492,6 +1500,8 @@ async function readBackupSnapshot(backupId: string): Promise<BackupSnapshot> {
   return {
     snapshot,
     valuesByTab,
+    metaValues: rangesByTitle.get('_Meta'),
+    journalValues: rangesByTitle.get(SHEET_TABS.JOURNAL),
     meta: {
       schemaVersion,
       lastPaiementReference: metaValues.get('last_paiement_reference') || '',

@@ -18,6 +18,7 @@ import type { JournalActionContext } from './journal';
 export interface MutationOutcome<T = void> {
   snapshot: WriteSnapshot;
   result: T;
+  insertedIds?: string[];
 }
 
 export class DocumentAlreadyExistsError extends TransactionRejectedError {
@@ -650,7 +651,8 @@ export function setPaiementDocument(
   kind: 'facture' | 'recu',
   url: string,
   safeMode: boolean,
-  context?: JournalActionContext
+  context?: JournalActionContext,
+  reportUnconfirmedWrite = false,
 ): Promise<MutationOutcome> {
   return runTransaction((snapshot) => {
     if (!original.id) throw new StaleDataError();
@@ -679,7 +681,44 @@ export function setPaiementDocument(
       }],
       result: undefined,
     };
-  }, { safeMode, operation: kind === 'facture' ? 'Générer une facture' : 'Générer un reçu', origine: 'Paiement', context, logFailure: !context });
+  }, { safeMode, operation: kind === 'facture' ? 'Générer une facture' : 'Générer un reçu', origine: 'Paiement', context, logFailure: !context, reportUnconfirmedWrite });
+}
+
+export function changePaiementDocument(
+  original: Paiement,
+  kind: 'facture' | 'recu',
+  newUrl: string | null,
+  safeMode: boolean,
+  context: JournalActionContext
+): Promise<MutationOutcome> {
+  return runTransaction((snapshot) => {
+    if (!original.id) throw new StaleDataError();
+    const rowIndex = locateRowIndex(snapshot, 'Paiement', original);
+    const current = entityAt<Paiement>(snapshot, 'Paiement', rowIndex);
+    if (!current[kind]?.trim()) throw new TransactionRejectedError('Ce paiement ne possède pas ce document.');
+    if (newUrl !== null) {
+      if (kind === 'recu' && !current.date_encaissement?.trim()) {
+        throw new TransactionRejectedError('Un reçu ne peut être généré que pour un paiement encaissé.');
+      }
+      if (!newUrl.trim() || newUrl.trim() === current[kind]?.trim()) {
+        throw new TransactionRejectedError('Un nouveau lien de document est obligatoire.');
+      }
+    }
+    return {
+      ops: [{
+        kind: 'update',
+        sheet: 'Paiement',
+        rowIndex,
+        values: { [kind]: newUrl?.trim() ?? '' },
+        journal: journalUpdate(
+          'Paiement',
+          current.reference,
+          `${newUrl === null ? 'Retrait' : 'Remplacement'} du lien de ${kind} pour le paiement ${current.reference}`
+        ),
+      }],
+      result: undefined,
+    };
+  }, { safeMode, context, logFailure: false, reportUnconfirmedWrite: true });
 }
 
 export function deletePaiement(

@@ -3,7 +3,7 @@
  * Handles PDF generation for factures and reçus
  */
 
-import { loadAuthData } from './googleAuth';
+import { getServiceAccessToken } from './runtime';
 import { getConfigValue } from './googleSetup';
 import type { Paiement, Client, Prestation, Depense } from '@/types';
 import { TEMPLATE_PLACEHOLDERS, MON_COMPTE } from '@/constants';
@@ -43,14 +43,14 @@ export function paiementYear(paiement: Paiement): number {
  * Make a request to Google Docs API
  */
 async function docsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<unknown> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   const url = `${DOCS_API_BASE}${endpoint}`;
   const options: RequestInit = {
     method,
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
   };
@@ -73,14 +73,14 @@ async function docsRequest(endpoint: string, method: string = 'GET', body?: unkn
  * Make a request to Google Drive API
  */
 async function driveRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<GoogleDriveResponse | null> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   const url = `${DRIVE_API_BASE}${endpoint}`;
   const options: RequestInit = {
     method,
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
   };
@@ -167,14 +167,14 @@ async function replaceTextInDocument(documentId: string, replacements: Record<st
  * Export a Google Doc as PDF, save it to Drive, and return viewable URL
  */
 async function exportAsPdf(documentId: string, pdfName: string, folderId: string): Promise<string> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   // Step 1: Export the Google Doc as PDF binary
   const exportUrl = `https://www.googleapis.com/drive/v3/files/${documentId}/export?mimeType=application/pdf`;
   const exportResponse = await fetch(exportUrl, {
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
     },
   });
 
@@ -198,7 +198,7 @@ async function exportAsPdf(documentId: string, pdfName: string, folderId: string
   const uploadResponse = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
     method: 'POST',
     headers: {
-      'Authorization': `Bearer ${user.accessToken}`,
+      'Authorization': `Bearer ${token}`,
     },
     body: formData,
   });
@@ -210,17 +210,41 @@ async function exportAsPdf(documentId: string, pdfName: string, folderId: string
   const uploadResult = await uploadResponse.json();
   const pdfId = uploadResult.id;
 
-  // Step 3: Make the PDF shareable
-  await driveRequest(`/files/${pdfId}/permissions`, 'POST', {
-    role: 'reader',
-    type: 'anyone',
-  });
+  try {
+    await driveRequest(`/files/${pdfId}/permissions`, 'POST', { role: 'reader', type: 'anyone' });
+  } catch (error) {
+    try {
+      await trashDriveFile(pdfId);
+    } catch {
+      throw cleanupError(error, [pdfId]);
+    }
+    throw error;
+  }
 
-  // Step 4: Delete the temporary Google Doc
-  await deleteDocument(documentId);
-
-  // Step 5: Return the PDF view URL
   return `https://drive.google.com/file/d/${pdfId}/view`;
+}
+
+function cleanupError(error: unknown, files: string[]): Error {
+  const message = error instanceof Error ? error.message : 'Échec de la génération du document.';
+  return new Error(`${message} Nettoyage impossible pour : ${files.join(', ')}.`);
+}
+
+async function generatePdfFromTemplate(
+  templateId: string, name: string, folderId: string, replacements: Record<string, string>,
+): Promise<string> {
+  const id = await copyDocument(templateId, name, folderId);
+  let url: string | undefined;
+  try {
+    await replaceTextInDocument(id, replacements);
+    url = await exportAsPdf(id, `${name}.pdf`, folderId);
+    await deleteDocument(id);
+    return url;
+  } catch (error) {
+    const files = url ? [id, url] : [id];
+    const results = await Promise.allSettled([deleteDocument(id), ...(url ? [trashDriveFile(url)] : [])]);
+    const failed = files.filter((_, index) => results[index].status === 'rejected');
+    throw failed.length ? cleanupError(error, failed) : error;
+  }
 }
 
 /**
@@ -274,9 +298,6 @@ export async function generateFacture(
     // Create document name
     const documentName = `Facture_${paiement.reference}_${client.nom}`;
 
-    // Copy template to year folder
-    const documentId = await copyDocument(templateId, documentName, yearFolderId);
-
     // Prepare replacements - All variables available for factures
     const replacements: Record<string, string> = {
       [TEMPLATE_PLACEHOLDERS.FACTURE.REFERENCE_PAIEMENT]: paiement.reference,
@@ -296,14 +317,7 @@ export async function generateFacture(
         : 'Non spécifié',
     };
 
-    // Replace text
-    await replaceTextInDocument(documentId, replacements);
-
-    // Export as PDF, save to Drive, and get URL (will delete the temporary Doc)
-    const pdfName = `${documentName}.pdf`;
-    const pdfUrl = await exportAsPdf(documentId, pdfName, yearFolderId);
-
-    return pdfUrl;
+    return await generatePdfFromTemplate(templateId, documentName, yearFolderId, replacements);
   } catch (error) {
     console.error('Error generating facture:', error);
     throw error;
@@ -333,9 +347,6 @@ export async function generateRecu(
     // Create document name
     const documentName = `Recu_${paiement.reference}_${client.nom}`;
 
-    // Copy template to year folder
-    const documentId = await copyDocument(templateId, documentName, yearFolderId);
-
     // Prepare replacements - All variables available for reçus
     const replacements: Record<string, string> = {
       [TEMPLATE_PLACEHOLDERS.RECU.REFERENCE_PAIEMENT]: paiement.reference,
@@ -353,14 +364,7 @@ export async function generateRecu(
       [TEMPLATE_PLACEHOLDERS.RECU.LISTE_PRESTATIONS]: formatPrestationsList(prestations),
     };
 
-    // Replace text
-    await replaceTextInDocument(documentId, replacements);
-
-    // Export as PDF, save to Drive, and get URL (will delete the temporary Doc)
-    const pdfName = `${documentName}.pdf`;
-    const pdfUrl = await exportAsPdf(documentId, pdfName, yearFolderId);
-
-    return pdfUrl;
+    return await generatePdfFromTemplate(templateId, documentName, yearFolderId, replacements);
   } catch (error) {
     console.error('Error generating reçu:', error);
     throw error;
@@ -905,11 +909,11 @@ export { extractDriveFileId } from '@/utils/drive';
  * API/network failures. Callers map the remaining status codes themselves.
  */
 async function driveGet(url: string, errorPrefix: string): Promise<Response> {
-  const user = loadAuthData();
-  if (!user) throw new Error('Not authenticated');
+  const token = await getServiceAccessToken();
+  if (!token) throw new Error('Not authenticated');
 
   const doFetch = () =>
-    fetch(url, { headers: { Authorization: `Bearer ${user.accessToken}` } });
+    fetch(url, { headers: { Authorization: `Bearer ${token}` } });
 
   let response: Response;
   try {

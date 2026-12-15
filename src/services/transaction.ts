@@ -63,9 +63,16 @@ export class TransactionRejectedError extends Error {
 }
 
 export class CommittedRefreshError<T = unknown> extends Error {
-  constructor(readonly result: T) {
+  constructor(readonly result: T, readonly insertedIds: string[] = []) {
     super('La modification a été enregistrée, mais les données n’ont pas pu être actualisées.');
     this.name = 'CommittedRefreshError';
+  }
+}
+
+export class UnconfirmedWriteError extends Error {
+  constructor(readonly cause: unknown, message = 'Écriture non confirmée. Vérifiez les données et le journal avant de réessayer.') {
+    super(message);
+    this.name = 'UnconfirmedWriteError';
   }
 }
 const ENTITY_FIELDS: Record<DataSheet, string[]> = {
@@ -477,8 +484,8 @@ function prepareOperations(snapshot: WriteSnapshot, operations: Op[]): Op[] {
 
 export async function runTransaction<T>(
   build: (snapshot: WriteSnapshot) => TxPlan<T>,
-  opts: { safeMode: boolean; operation?: string; origine?: string; context?: JournalActionContext; logFailure?: boolean }
-): Promise<{ snapshot: WriteSnapshot; result: T }> {
+  opts: { safeMode: boolean; operation?: string; origine?: string; context?: JournalActionContext; logFailure?: boolean; reportUnconfirmedWrite?: boolean }
+): Promise<{ snapshot: WriteSnapshot; result: T; insertedIds: string[] }> {
   const transactionSpreadsheetId = getConfigValue('spreadsheetId');
   const context = opts.context ?? createJournalAction(opts.operation ?? 'Modification', opts.origine ?? 'Application');
   return withWriteLock(async () => {
@@ -500,6 +507,7 @@ export async function runTransaction<T>(
 
       const plan = build(snapshot);
       const operations = prepareOperations(snapshot, plan.ops);
+      const insertedIds = operations.flatMap((op) => op.kind === 'insert' ? [String(op.values.id)] : []);
       if (opts.safeMode) {
         const existingErrors = auditErrors(snapshot);
         const afterErrors = auditErrors(applyOperationsToAuditData(snapshot, operations));
@@ -535,14 +543,16 @@ export async function runTransaction<T>(
       } catch (error) {
         if (!isAmbiguousWriteFailure(error)) throw error;
         const observedTxId = await readCurrentMetaValue('last_tx_id', transactionSpreadsheetId).catch(() => undefined);
-        if (observedTxId !== context.action_id) throw error;
+        if (observedTxId !== context.action_id) {
+          throw opts.reportUnconfirmedWrite ? new UnconfirmedWriteError(error) : error;
+        }
       }
 
       try {
         const refreshedSnapshot = await loadSnapshot({ forWrite: true });
-        return { snapshot: refreshedSnapshot, result: plan.result };
+        return { snapshot: refreshedSnapshot, result: plan.result, insertedIds };
       } catch {
-        throw new CommittedRefreshError(plan.result);
+        throw new CommittedRefreshError(plan.result, insertedIds);
       }
     }
 

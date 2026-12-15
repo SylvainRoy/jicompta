@@ -6,7 +6,7 @@
  * to map data by name instead of position, ensuring forward/backward compatibility.
  */
 
-import { getAccessToken } from './googleAuth';
+import { getServiceAccessToken } from './runtime';
 import { getConfigValue, loadConfig, LATEST_SCHEMA_VERSION, verifyEnvironmentAccess } from './googleSetup';
 import { REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import type {
@@ -263,7 +263,7 @@ export async function sheetsRequest<T>(
   body?: unknown,
   spreadsheetId = getConfigValue('spreadsheetId'),
 ): Promise<T> {
-  const token = getAccessToken();
+  const token = await getServiceAccessToken();
 
   if (!token) {
     throw new Error('Not authenticated');
@@ -501,7 +501,7 @@ export async function appendJournalEntry(
   spreadsheetId = loadConfig()?.spreadsheetId,
 ): Promise<void> {
   try {
-    const token = getAccessToken();
+    const token = await getServiceAccessToken();
     if (!token || !spreadsheetId) return;
 
     const [spreadsheet, header] = await Promise.all([

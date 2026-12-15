@@ -7,11 +7,10 @@ import { createContext, useContext, useState, useEffect, ReactNode, useCallback,
 import type { Client, TypePrestation, Prestation, Paiement, Depense, Compte } from '@/types';
 import * as sheetsService from '@/services/googleSheets';
 import * as mutationsService from '@/services/mutations';
-import { createJournalAction } from '@/services/journal';
-import * as docsService from '@/services/googleDocs';
 import * as setupService from '@/services/googleSetup';
+import { generatePaiementDocument as generateDocument } from '@/services/paiementDocuments';
 import { CommittedRefreshError, StaleDataError } from '@/services/transaction';
-import { DocumentAlreadyExistsError, type MutationOutcome } from '@/services/mutations';
+import type { MutationOutcome } from '@/services/mutations';
 import { MON_COMPTE } from '@/constants';
 import { sumAmounts } from '@/utils/money';
 import { useAuth } from './AuthContext';
@@ -475,57 +474,24 @@ export function DataProvider({ children }: DataProviderProps) {
     paiement: Paiement,
     kind: 'facture' | 'recu'
   ): Promise<string> => {
-    const journalAction = createJournalAction(kind === 'facture' ? 'Générer une facture' : 'Générer un reçu', 'Paiement');
-    const spreadsheetId = config?.spreadsheetId;
-    let generatedUrl: string | undefined;
     try {
-      assertDataReady();
-      if (kind === 'recu' && !paiement.date_encaissement?.trim()) {
-        throw new Error('Un reçu ne peut être généré que pour un paiement encaissé.');
-      }
-      const existingUrl = paiement[kind];
-      if (existingUrl) return existingUrl;
-
-      const client = state.clients.find((item) => item.nom === paiement.client);
-      if (!client) throw new Error('Client introuvable pour ce paiement.');
-      const prestations = state.prestations.filter((item) => item.paiement_id === paiement.reference);
-      generatedUrl = kind === 'facture'
-        ? await docsService.generateFacture(paiement, client, prestations)
-        : await docsService.generateRecu(paiement, client, prestations);
-      if (setupService.loadConfig()?.spreadsheetId !== spreadsheetId) {
-        throw new Error('Le dépôt a changé pendant la génération du document.');
-      }
-      const outcome = await mutationsService.setPaiementDocument(
-        paiement,
-        kind,
-        generatedUrl,
-        safeModeRef.current,
-        journalAction
-      );
-      applyTransactionSnapshot(outcome.snapshot);
-      notifySuccess(kind === 'facture' ? 'Facture générée avec succès' : 'Reçu généré avec succès');
-      return generatedUrl;
-    } catch (error) {
-      if (error instanceof CommittedRefreshError && generatedUrl) {
+      const result = await generateDocument({
+        paiement, kind, spreadsheetId: config?.spreadsheetId,
+        clients: state.clients, prestations: state.prestations,
+        assertReady: assertDataReady, getSafeMode: () => safeModeRef.current,
+        onStale: () => refreshAll().catch(() => {}),
+        onCleanupWarning: notifyWarning,
+      });
+      if (result.status === 'committed') {
+        if (result.snapshot) applyTransactionSnapshot(result.snapshot);
         notifySuccess(kind === 'facture' ? 'Facture générée avec succès' : 'Reçu généré avec succès');
-        await refreshAll().catch(() => {});
-        return generatedUrl;
+        if (!result.snapshot) await refreshAll().catch(() => {});
+      } else if (result.status === 'raced') {
+        window.open(result.url, '_blank');
       }
-      if (generatedUrl) {
-        try {
-          await docsService.trashDriveFile(generatedUrl);
-        } catch {
-          notifyWarning('Le document généré n’a pas pu être mis à la corbeille.');
-        }
-      }
-      if (error instanceof DocumentAlreadyExistsError) {
-        window.open(error.url, '_blank');
-        return error.url;
-      }
-      if (error instanceof StaleDataError) await refreshAll().catch(() => {});
-      const message = error instanceof Error ? error.message : 'La génération du document a échoué.';
-      void sheetsService.logErrorEntry('Paiement', paiement.reference, message, undefined, journalAction, spreadsheetId);
-      notifyError(message);
+      return result.url;
+    } catch (error) {
+      notifyError(error instanceof Error ? error.message : 'La génération du document a échoué.');
       throw error;
     } finally {
       auditAfterChange();

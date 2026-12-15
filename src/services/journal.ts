@@ -1,4 +1,5 @@
 import { loadAuthData } from './googleAuth';
+import { getServiceRuntime } from './runtime';
 
 export const JOURNAL_COLUMNS = [
   'timestamp', 'action', 'entite', 'identifiant', 'description', 'avant', 'apres',
@@ -6,6 +7,7 @@ export const JOURNAL_COLUMNS = [
 ] as const;
 
 export function createJournalAction(operation: string, origine: string) {
+  const identity = getServiceRuntime()?.journalIdentity();
   const ua = globalThis.navigator?.userAgent ?? '';
   const browser = /Edg(?:e|A|iOS)?\//.test(ua) ? 'Edge'
     : /CriOS|Chrome/.test(ua) ? 'Chrome'
@@ -21,8 +23,8 @@ export function createJournalAction(operation: string, origine: string) {
     timestamp: new Date().toISOString(),
     operation,
     origine,
-    utilisateur: loadAuthData()?.email ?? '',
-    appareil: [browser, platform].filter(Boolean).join(' / '),
+    utilisateur: identity?.utilisateur ?? loadAuthData()?.email ?? '',
+    appareil: identity?.appareil ?? [browser, platform].filter(Boolean).join(' / '),
   };
 }
 
