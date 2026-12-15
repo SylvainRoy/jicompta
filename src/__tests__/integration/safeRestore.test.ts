@@ -273,6 +273,7 @@ describe('safe backup restore', () => {
     const journal = emulator.raw('Journal');
     expect(journal).toHaveLength(3);
     expect(journal[1][3]).toBe('Current Client');
+    expect(journal[2][4]).toContain(`Restauration de la sauvegarde ${BACKUP_ID}`);
     expect(journal[2][4]).toContain('sauvegarde de sécurité');
     expect(journal.some((row) => row[3] === 'Backup Only')).toBe(false);
   });

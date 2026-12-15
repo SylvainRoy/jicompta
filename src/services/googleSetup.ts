@@ -1709,7 +1709,7 @@ export async function restoreFromBackup(
       action: 'MODIFICATION',
       entite: 'Base de données',
       identifiant: backupId,
-      description: `Restauration d’une sauvegarde · sauvegarde de sécurité : ${safetyBackup.name}`,
+      description: `Restauration de la sauvegarde ${backupId} · sauvegarde de sécurité : ${safetyBackup.name}`,
       avant: JSON.stringify({ revision: current.meta.revision }),
       apres: JSON.stringify({
         revision: current.meta.revision + 1,
