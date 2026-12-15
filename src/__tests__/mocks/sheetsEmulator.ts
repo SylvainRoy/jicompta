@@ -84,6 +84,13 @@ export class SheetsEmulator {
   appendCalls: { title: string; rowIndex: number; values: Cell[] }[] = []
   batchUpdateCalls: { requests?: unknown[] }[] = []
 
+  get businessBatchUpdateCalls() {
+    return this.batchUpdateCalls.filter(({ requests }) => !(
+      requests?.length === 1 && (requests[0] as { appendCells?: { sheetId: number } })
+        .appendCells?.sheetId === this.sheetIds.Journal
+    ))
+  }
+
   /**
    * Model the production defect: the real values.append places appended rows
    * starting N columns to the right of column A instead of A. Set to 0 for the

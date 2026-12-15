@@ -28,6 +28,7 @@ export default function Paiements() {
     paiements,
     prestations,
     isLoading,
+    dataReady,
     addPaiement,
     updatePaiement,
     deletePaiement,
@@ -65,7 +66,7 @@ export default function Paiements() {
     }
 
     // Handle viewPayment parameter - open detail modal for specific payment
-    if (viewPaymentParam) {
+    if (viewPaymentParam && dataReady && !isLoading) {
       const targetPaiement = paiements.find(p => p.reference === viewPaymentParam);
       if (targetPaiement) {
         setViewingPaiement(targetPaiement);
@@ -73,10 +74,14 @@ export default function Paiements() {
     }
 
     // Clear the URL parameters after reading them
-    if (filterParam || clientParam || viewPaymentParam) {
-      setSearchParams({});
+    if (filterParam || clientParam || (viewPaymentParam && dataReady && !isLoading)) {
+      const remaining = new URLSearchParams(searchParams);
+      remaining.delete('filter');
+      remaining.delete('client');
+      if (dataReady && !isLoading) remaining.delete('viewPayment');
+      setSearchParams(remaining, { replace: true });
     }
-  }, [searchParams, setSearchParams, paiements]);
+  }, [searchParams, setSearchParams, paiements, dataReady, isLoading]);
 
   // Filtered paiements based on search and status filter
   const filteredPaiements = useMemo(() => {

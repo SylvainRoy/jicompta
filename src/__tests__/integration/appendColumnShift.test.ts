@@ -60,7 +60,7 @@ describe('append column-shift bug', () => {
       'apres',
     ], []);
     emulator.setSheet('_Meta', ['key', 'value'], [
-      ['schema_version', '6'],
+      ['schema_version', '7'],
       ['revision', '0'],
       ['last_paiement_reference', ''],
     ]);

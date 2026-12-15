@@ -173,7 +173,8 @@ function setupDefaultMocks() {
   mockMutations.deleteDepense.mockImplementation(async () => mutationOutcome(undefined))
 
   mockSetup.runMigrations.mockResolvedValue(undefined)
-  mockSetup.getSchemaVersion.mockResolvedValue(6)
+  mockSetup.getSchemaVersion.mockResolvedValue(7)
+  mockSetup.loadConfig.mockReturnValue(hoisted.configValue.config)
   mockSetup.getSafeMode.mockResolvedValue(true)
   mockSheets.runDatabaseAudit.mockResolvedValue({
     issues: [],
@@ -435,7 +436,7 @@ describe('DataContext', () => {
     })
 
     it('blocks refresh for a schema version newer than the application', async () => {
-      mockSetup.getSchemaVersion.mockResolvedValueOnce(7)
+      mockSetup.getSchemaVersion.mockResolvedValueOnce(8)
       const { result } = await renderDataHook()
       expect(result.current.dataReady).toBe(false)
       expect(result.current.error).toBe(
@@ -584,7 +585,8 @@ describe('DataContext', () => {
         payment,
         'facture',
         url,
-        true
+        true,
+        expect.objectContaining({ operation: 'Générer une facture', origine: 'Paiement' })
       )
       expect(
         result.current.paiements.find((current) => current.reference === payment.reference)?.facture

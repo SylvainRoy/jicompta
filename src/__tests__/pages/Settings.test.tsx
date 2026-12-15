@@ -51,6 +51,7 @@ vi.mock('@/services/googleSetup', async (importOriginal) => {
 vi.mock('@/services/googleSheets', () => ({
   runDatabaseAudit: vi.fn(),
   logAudit: vi.fn(),
+  logErrorEntry: vi.fn(),
 }))
 
 vi.mock('@/utils/auditDatabase', async (importOriginal) => {

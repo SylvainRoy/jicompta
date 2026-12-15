@@ -13,6 +13,7 @@ import {
   type Op,
 } from './transaction';
 import type { WriteSnapshot } from './googleSheets';
+import type { JournalActionContext } from './journal';
 
 export interface MutationOutcome<T = void> {
   snapshot: WriteSnapshot;
@@ -170,7 +171,7 @@ export function addClient(client: Client, safeMode: boolean): Promise<MutationOu
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Ajouter un client', origine: 'Client' });
 }
 
 export function updateClient(
@@ -253,7 +254,7 @@ export function updateClient(
         depenses: depenses.length,
       },
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Modifier un client', origine: 'Client' });
 }
 
 export function deleteClient(original: Client, safeMode: boolean): Promise<MutationOutcome> {
@@ -279,7 +280,7 @@ export function deleteClient(original: Client, safeMode: boolean): Promise<Mutat
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Supprimer un client', origine: 'Client' });
 }
 
 export function addTypePrestation(
@@ -299,7 +300,7 @@ export function addTypePrestation(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Ajouter un type de prestation', origine: 'TypePrestation' });
 }
 
 export function updateTypePrestation(
@@ -338,7 +339,7 @@ export function updateTypePrestation(
       });
     }
     return { ops, result: { prestations: references.length } };
-  }, { safeMode });
+  }, { safeMode, operation: 'Modifier un type de prestation', origine: 'TypePrestation' });
 }
 
 export function deleteTypePrestation(
@@ -369,7 +370,7 @@ export function deleteTypePrestation(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Supprimer un type de prestation', origine: 'TypePrestation' });
 }
 
 export function addPrestation(
@@ -393,7 +394,7 @@ export function addPrestation(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Ajouter une prestation', origine: 'Prestation' });
 }
 
 export function updatePrestation(
@@ -423,7 +424,7 @@ export function updatePrestation(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Modifier une prestation', origine: 'Prestation' });
 }
 
 export function deletePrestation(
@@ -450,7 +451,7 @@ export function deletePrestation(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Supprimer une prestation', origine: 'Prestation' });
 }
 
 function todayPaymentPrefix(): string {
@@ -464,6 +465,7 @@ function allocatePaymentReference(snapshot: WriteSnapshot): string {
   const journalEntityColumn = snapshot.journal.columns.entite;
   const journalIdentifierColumn = snapshot.journal.columns.identifiant;
   const journalReferences = snapshot.journal.rows.flatMap((row) => {
+    if (row[snapshot.journal.columns.niveau] === 'DETAIL' || row[snapshot.journal.columns.statut] === 'ÉCHEC') return [];
     if (
       journalActionColumn === undefined ||
       journalEntityColumn === undefined ||
@@ -598,7 +600,7 @@ export function addPaiement(
       meta: { last_paiement_reference: counter },
       result: reference,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Créer un paiement', origine: 'Paiement' });
 }
 
 export function updatePaiement(
@@ -640,14 +642,15 @@ export function updatePaiement(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Modifier un paiement', origine: 'Paiement' });
 }
 
 export function setPaiementDocument(
   original: Paiement,
   kind: 'facture' | 'recu',
   url: string,
-  safeMode: boolean
+  safeMode: boolean,
+  context?: JournalActionContext
 ): Promise<MutationOutcome> {
   return runTransaction((snapshot) => {
     if (!original.id) throw new StaleDataError();
@@ -676,7 +679,7 @@ export function setPaiementDocument(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: kind === 'facture' ? 'Générer une facture' : 'Générer un reçu', origine: 'Paiement', context, logFailure: !context });
 }
 
 export function deletePaiement(
@@ -718,7 +721,7 @@ export function deletePaiement(
       ops,
       result: { facture: current.facture, recu: current.recu },
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Supprimer un paiement', origine: 'Paiement' });
 }
 
 export function addDepense(depense: Depense, safeMode: boolean): Promise<MutationOutcome> {
@@ -743,7 +746,7 @@ export function addDepense(depense: Depense, safeMode: boolean): Promise<Mutatio
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Ajouter une dépense', origine: 'Depense' });
 }
 
 export function updateDepense(
@@ -774,7 +777,7 @@ export function updateDepense(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Modifier une dépense', origine: 'Depense' });
 }
 
 export function deleteDepense(
@@ -798,5 +801,5 @@ export function deleteDepense(
       }],
       result: undefined,
     };
-  }, { safeMode });
+  }, { safeMode, operation: 'Supprimer une dépense', origine: 'Depense' });
 }

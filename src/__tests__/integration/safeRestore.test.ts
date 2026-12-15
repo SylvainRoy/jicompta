@@ -231,7 +231,7 @@ describe('safe backup restore', () => {
     ).rejects.toThrow("Cette sauvegarde utilise un schéma plus récent. Mettez l'application à jour.");
 
     expect(getBackupCopies()).toBe(0);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('rejects a current-schema backup missing a required column in preview and restore', async () => {
@@ -249,7 +249,7 @@ describe('safe backup restore', () => {
     ).rejects.toThrow(error);
 
     expect(getBackupCopies()).toBe(0);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('restores exact value types atomically, keeps current metadata, and appends only a restore journal entry', async () => {
@@ -273,6 +273,7 @@ describe('safe backup restore', () => {
     const journal = emulator.raw('Journal');
     expect(journal).toHaveLength(3);
     expect(journal[1][3]).toBe('Current Client');
+    expect(journal[2][4]).toContain(`Restauration de la sauvegarde ${BACKUP_ID}`);
     expect(journal[2][4]).toContain('sauvegarde de sécurité');
     expect(journal.some((row) => row[3] === 'Backup Only')).toBe(false);
   });
@@ -316,7 +317,7 @@ describe('safe backup restore', () => {
     ).rejects.toThrow('La base a été modifiée pendant la restauration. Réessayez.');
 
     expect(getBackupCopies()).toBe(1);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('clears data rows but keeps the current header for sheets missing from a backup', async () => {
@@ -343,7 +344,7 @@ describe('safe backup restore', () => {
     ).rejects.toThrow(/Sauvegarde corrompue.*Depense/);
 
     expect(getBackupCopies()).toBe(0);
-    expect(emulator.batchUpdateCalls).toHaveLength(0);
+    expect(emulator.businessBatchUpdateCalls).toHaveLength(0);
   });
 
   it('restores an older schema and migrations rebuild complete headers and IDs', async () => {
@@ -364,7 +365,7 @@ describe('safe backup restore', () => {
     expect(emulator.raw('Paiement')[0].filter(Boolean)).toEqual(PAIEMENT_HEADERS);
     expect(emulator.raw('Depense')[0].filter(Boolean)).toEqual(DEPENSE_HEADERS);
     expect(emulator.raw('Clients')[1][5]).toBeTruthy();
-    expect(emulator.raw('_Meta').find((row) => row[0] === 'schema_version')?.[1]).toBe('6');
+    expect(emulator.raw('_Meta').find((row) => row[0] === 'schema_version')?.[1]).toBe(String(LATEST_SCHEMA_VERSION));
     expect(getBackupCopies()).toBe(2);
   });
 

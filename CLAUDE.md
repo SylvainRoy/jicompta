@@ -126,7 +126,7 @@ Business data is loaded with one `values:batchGet` request. Required headers are
 - `Paiement`: reference, client, total, date_encaissement, mode_encaissement, facture, recu, notes, id
 - `Depense`: date, compte, montant, description, id
 - `_Meta` (hidden): key, value — stores `schema_version`, `revision`, `last_paiement_reference`, and settings such as `safe_mode`
-- `Journal`: business transaction journal entries are appended in the same atomic batch as the mutation
+- `Journal`: one `ACTION` row and its `DETAIL` rows share an `action_id` and are appended in the same atomic batch as the mutation. Older rows have no grouping metadata and are displayed individually.
 
 **Key relationships**:
 - `Prestation.nom_client` → `Client.nom`

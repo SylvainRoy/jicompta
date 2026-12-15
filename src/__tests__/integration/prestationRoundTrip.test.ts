@@ -57,7 +57,7 @@ beforeEach(() => {
   emulator.setSheet('Depense', ['date', 'compte', 'montant', 'description', 'id'], []);
   emulator.setSheet('Journal', JOURNAL, []);
   emulator.setSheet('_Meta', ['key', 'value'], [
-    ['schema_version', '6'],
+    ['schema_version', '7'],
     ['revision', '0'],
     ['last_paiement_reference', ''],
   ]);

@@ -7,6 +7,7 @@ import { createContext, useContext, useState, useEffect, ReactNode, useCallback,
 import type { Client, TypePrestation, Prestation, Paiement, Depense, Compte } from '@/types';
 import * as sheetsService from '@/services/googleSheets';
 import * as mutationsService from '@/services/mutations';
+import { createJournalAction } from '@/services/journal';
 import * as docsService from '@/services/googleDocs';
 import * as setupService from '@/services/googleSetup';
 import { CommittedRefreshError, StaleDataError } from '@/services/transaction';
@@ -474,9 +475,11 @@ export function DataProvider({ children }: DataProviderProps) {
     paiement: Paiement,
     kind: 'facture' | 'recu'
   ): Promise<string> => {
-    assertDataReady();
+    const journalAction = createJournalAction(kind === 'facture' ? 'Générer une facture' : 'Générer un reçu', 'Paiement');
+    const spreadsheetId = config?.spreadsheetId;
     let generatedUrl: string | undefined;
     try {
+      assertDataReady();
       if (kind === 'recu' && !paiement.date_encaissement?.trim()) {
         throw new Error('Un reçu ne peut être généré que pour un paiement encaissé.');
       }
@@ -489,11 +492,15 @@ export function DataProvider({ children }: DataProviderProps) {
       generatedUrl = kind === 'facture'
         ? await docsService.generateFacture(paiement, client, prestations)
         : await docsService.generateRecu(paiement, client, prestations);
+      if (setupService.loadConfig()?.spreadsheetId !== spreadsheetId) {
+        throw new Error('Le dépôt a changé pendant la génération du document.');
+      }
       const outcome = await mutationsService.setPaiementDocument(
         paiement,
         kind,
         generatedUrl,
-        safeModeRef.current
+        safeModeRef.current,
+        journalAction
       );
       applyTransactionSnapshot(outcome.snapshot);
       notifySuccess(kind === 'facture' ? 'Facture générée avec succès' : 'Reçu généré avec succès');
@@ -517,6 +524,7 @@ export function DataProvider({ children }: DataProviderProps) {
       }
       if (error instanceof StaleDataError) await refreshAll().catch(() => {});
       const message = error instanceof Error ? error.message : 'La génération du document a échoué.';
+      void sheetsService.logErrorEntry('Paiement', paiement.reference, message, undefined, journalAction, spreadsheetId);
       notifyError(message);
       throw error;
     } finally {
@@ -526,6 +534,7 @@ export function DataProvider({ children }: DataProviderProps) {
     applyTransactionSnapshot,
     assertDataReady,
     auditAfterChange,
+    config?.spreadsheetId,
     notifyError,
     notifySuccess,
     notifyWarning,

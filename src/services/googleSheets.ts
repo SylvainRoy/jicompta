@@ -7,7 +7,7 @@
  */
 
 import { getAccessToken } from './googleAuth';
-import { getConfigValue, LATEST_SCHEMA_VERSION, verifyEnvironmentAccess } from './googleSetup';
+import { getConfigValue, loadConfig, LATEST_SCHEMA_VERSION, verifyEnvironmentAccess } from './googleSetup';
 import { REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import type {
   Client,
@@ -22,6 +22,7 @@ import { auditDatabaseReport } from '@/utils/auditDatabase';
 import type { AuditIssue, AuditReport } from '@/utils/auditDatabase';
 import { checkFileLinks, listRepositoryFiles } from './googleDocs';
 import type { FileLinkToCheck } from './googleDocs';
+import { createJournalAction, journalValues, type JournalActionContext } from './journal';
 import { fetchWithRetry, setRetryBaseDelay as setApiRetryBaseDelay } from './apiRetry';
 
 const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -66,7 +67,6 @@ export interface WriteSnapshot extends DataSnapshot {
 
 /** Cache of column maps per sheet tab, populated on first read */
 const columnMapCache: Record<string, ColumnMap> = {};
-let sheetIdCache: Record<string, number> = {};
 
 /**
  * Convert a 0-based column index to a letter (0=A, 1=B, ..., 25=Z)
@@ -117,7 +117,6 @@ export function clearColumnMapCache(): void {
   for (const key of Object.keys(columnMapCache)) {
     delete columnMapCache[key];
   }
-  sheetIdCache = {};
 }
 
 // ---- Cell accessors ----
@@ -139,7 +138,10 @@ function getCellOptionalString(row: unknown[], columns: ColumnMap, colName: stri
 function getCellNumber(row: unknown[], columns: ColumnMap, colName: string, fallback = 0): number {
   const idx = columns[colName];
   if (idx === undefined) return fallback;
-  const value = row[idx];
+  return parseSheetNumber(row[idx]);
+}
+
+export function parseSheetNumber(value: unknown): number {
   if (value === undefined || value === null || value === '') return 0;
   if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
   if (typeof value !== 'string') return Number.NaN;
@@ -258,7 +260,8 @@ function getCellBoolean(row: unknown[], columns: ColumnMap, colName: string): bo
 export async function sheetsRequest<T>(
   endpoint: string,
   method: string = 'GET',
-  body?: unknown
+  body?: unknown,
+  spreadsheetId = getConfigValue('spreadsheetId'),
 ): Promise<T> {
   const token = getAccessToken();
 
@@ -266,7 +269,6 @@ export async function sheetsRequest<T>(
     throw new Error('Not authenticated');
   }
 
-  const spreadsheetId = getConfigValue('spreadsheetId');
   if (spreadsheetId && !endpoint.includes('_Meta')) {
     await verifyEnvironmentAccess(spreadsheetId);
   }
@@ -426,7 +428,6 @@ export async function loadSnapshot(
       columnCount: properties.gridProperties?.columnCount ?? 0,
     };
   }
-  sheetIdCache = { ...sheetIds };
 
   const metaValues: Record<string, string> = {};
   const rowIndexByKey: Record<string, number> = {};
@@ -470,19 +471,6 @@ export async function loadSnapshot(
   };
 }
 
-async function getSheetIds(): Promise<Record<string, number>> {
-  if (Object.keys(sheetIdCache).length > 0) return sheetIdCache;
-  const response = await sheetsRequest<{
-    sheets?: { properties: { sheetId: number; title: string } }[];
-  }>('?fields=sheets.properties(sheetId,title)');
-  const ids: Record<string, number> = {};
-  for (const sheet of response.sheets || []) {
-    ids[sheet.properties.title] = sheet.properties.sheetId;
-  }
-  sheetIdCache = ids;
-  return ids;
-}
-
 export function toCellData(value: unknown): Record<string, unknown> {
   if (typeof value === 'number') return { userEnteredValue: { numberValue: value } };
   if (typeof value === 'boolean') return { userEnteredValue: { boolValue: value } };
@@ -506,25 +494,31 @@ interface JournalEntry {
  * Append an entry to the Journal sheet.
  * Failures are silently swallowed so a logging error never blocks a real operation.
  */
-async function appendJournalEntry(entry: JournalEntry): Promise<void> {
+export async function appendJournalEntry(
+  entry: JournalEntry,
+  context: JournalActionContext,
+  statut: 'OK' | 'ÉCHEC' = 'OK',
+  spreadsheetId = loadConfig()?.spreadsheetId,
+): Promise<void> {
   try {
     const token = getAccessToken();
-    const spreadsheetId = getConfigValue('spreadsheetId');
     if (!token || !spreadsheetId) return;
 
-    const sheetIds = await getSheetIds();
-    const sheetId = sheetIds[SHEET_TABS.JOURNAL];
+    const [spreadsheet, header] = await Promise.all([
+      sheetsRequest<{ sheets?: { properties: { sheetId: number; title: string } }[] }>(
+        '?fields=sheets.properties(sheetId,title)', 'GET', undefined, spreadsheetId
+      ),
+      sheetsRequest<{ values?: unknown[][] }>('/values/Journal!1:1', 'GET', undefined, spreadsheetId),
+    ]);
+    const sheetId = spreadsheet.sheets?.find(({ properties }) => properties.title === SHEET_TABS.JOURNAL)?.properties.sheetId;
     if (sheetId === undefined) return;
-    const timestamp = new Date().toISOString();
-    const row = [
-      timestamp,
-      entry.action,
-      entry.entite,
-      entry.identifiant,
-      entry.description,
-      entry.avant ? JSON.stringify(entry.avant) : '',
-      entry.apres ? JSON.stringify(entry.apres) : '',
-    ];
+    const columns = Object.fromEntries((header.values?.[0] || []).map((name, index) => [String(name).trim().toLowerCase(), index]));
+    const row = journalValues({
+      ...entry, ...context, niveau: 'ACTION', statut,
+      avant: entry.avant ? JSON.stringify(entry.avant) : '',
+      apres: entry.apres ? JSON.stringify(entry.apres) : '',
+    }, columns);
+    if (!row.length) return;
     await sheetsRequest(':batchUpdate', 'POST', {
       requests: [{
         appendCells: {
@@ -533,7 +527,7 @@ async function appendJournalEntry(entry: JournalEntry): Promise<void> {
           fields: 'userEnteredValue',
         },
       }],
-    });
+    }, spreadsheetId);
   } catch {
     // Journal writes must never break normal operations
   }
@@ -546,12 +540,13 @@ export async function logErrorEntry(
   entite: string,
   identifiant: string,
   description: string,
-  details?: Record<string, unknown> | unknown
+  details?: unknown,
+  context = createJournalAction('Erreur', 'Application'),
+  spreadsheetId?: string,
 ): Promise<void> {
   const apresObj: Record<string, unknown> = {};
   if (details instanceof Error) {
     apresObj.message = details.message;
-    if (details.stack) apresObj.stack = details.stack;
   } else if (details && typeof details === 'object') {
     Object.assign(apresObj, details);
   } else if (details !== undefined) {
@@ -565,7 +560,7 @@ export async function logErrorEntry(
     description,
     avant: null,
     apres: Object.keys(apresObj).length > 0 ? apresObj : null,
-  });
+  }, context, 'ÉCHEC', spreadsheetId);
 }
 
 /** Parse a JSON snapshot cell into an object, tolerating empty/invalid values */
@@ -593,6 +588,9 @@ export async function getJournal(): Promise<GoogleSheetsResponse<JournalLogEntry
       const action = getCellString(row, columns, 'action');
       if (!timestamp && !action) return;
 
+      const niveau = getCellString(row, columns, 'niveau');
+      const statut = getCellString(row, columns, 'statut');
+      const revision = getCellString(row, columns, 'revision');
       entries.push({
         timestamp,
         action: (action || 'MODIFICATION') as JournalLogEntry['action'],
@@ -601,6 +599,14 @@ export async function getJournal(): Promise<GoogleSheetsResponse<JournalLogEntry
         description: getCellString(row, columns, 'description'),
         avant: parseSnapshot(getCellString(row, columns, 'avant')),
         apres: parseSnapshot(getCellString(row, columns, 'apres')),
+        action_id: getCellString(row, columns, 'action_id') || undefined,
+        niveau: niveau === 'ACTION' || niveau === 'DETAIL' ? niveau : undefined,
+        operation: getCellString(row, columns, 'operation') || undefined,
+        origine: getCellString(row, columns, 'origine') || undefined,
+        statut: statut === 'OK' || statut === 'ÉCHEC' ? statut : undefined,
+        revision: revision ? Number(revision) : undefined,
+        utilisateur: getCellString(row, columns, 'utilisateur') || undefined,
+        appareil: getCellString(row, columns, 'appareil') || undefined,
       });
     });
 
@@ -620,7 +626,7 @@ export async function getJournal(): Promise<GoogleSheetsResponse<JournalLogEntry
 export async function logAudit(
   input: AuditIssue[] | AuditReport | number,
   nbAvertissementsParam?: number,
-  options?: { automatique?: boolean }
+  options?: { automatique?: boolean; context?: JournalActionContext; spreadsheetId?: string }
 ): Promise<void> {
   let nbErreurs = 0;
   let nbAvertissements = 0;
@@ -641,6 +647,7 @@ export async function logAudit(
     avertissementsList = avertissements.map((i) => i.message);
   }
 
+  if (options?.automatique && nbErreurs === 0) return;
   const auditLabel = options?.automatique
     ? 'Audit automatique (mode sécurisé)'
     : 'Audit de la base de données';
@@ -671,7 +678,7 @@ export async function logAudit(
     description,
     avant: null,
     apres: apresData,
-  });
+  }, options?.context ?? createJournalAction('Audit', options?.automatique ? 'Automatique' : 'Paramètres'), 'OK', options?.spreadsheetId);
 }
 
 /**

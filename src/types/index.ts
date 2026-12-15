@@ -58,6 +58,14 @@ export interface Depense {
 export type JournalAction = 'AJOUT' | 'MODIFICATION' | 'SUPPRESSION' | 'AUDIT' | 'ERREUR';
 
 export interface JournalLogEntry {
+  action_id?: string;
+  niveau?: 'ACTION' | 'DETAIL';
+  operation?: string;
+  origine?: string;
+  statut?: 'OK' | 'ÉCHEC';
+  revision?: number;
+  utilisateur?: string;
+  appareil?: string;
   timestamp: string; // ISO datetime when the action happened
   action: JournalAction;
   entite: string; // e.g. "Client", "Prestation", "Paiement", "Depense"

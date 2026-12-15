@@ -63,7 +63,7 @@ describe('transaction-backed rename cascades', () => {
       'apres',
     ], []);
     emulator.setSheet('_Meta', ['key', 'value'], [
-      ['schema_version', '6'],
+      ['schema_version', '7'],
       ['revision', '0'],
       ['last_paiement_reference', ''],
     ]);

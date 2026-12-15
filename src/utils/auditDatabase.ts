@@ -12,6 +12,7 @@ import { isValidISODate, getTodayISO, formatDateForDisplay } from '@/utils/dateF
 import { isValidEmail, isLegacyPaiementID, isValidPaiementID, isValidSIRET } from '@/utils/validators';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { amountsEqual, sumAmounts, toCents } from '@/utils/money';
+import { JOURNAL_COLUMNS } from '@/services/journal';
 
 export type AuditSeverity = 'erreur' | 'avertissement';
 
@@ -508,15 +509,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
         new Set([...columns, 'id']),
       ])
     );
-    knownHeaders[SHEET_TABS.JOURNAL] = new Set([
-      'timestamp',
-      'action',
-      'entite',
-      'identifiant',
-      'description',
-      'avant',
-      'apres',
-    ]);
+    knownHeaders[SHEET_TABS.JOURNAL] = new Set(JOURNAL_COLUMNS);
     knownHeaders._Meta = new Set(['key', 'value']);
 
     const chkRawAmountText = createCheck(
@@ -559,7 +552,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
       'raw_unknown_headers',
       CATEGORIES.FORMATS,
       'Les en-têtes sont reconnus',
-      'Contrôle sur les valeurs brutes des cellules de la feuille. Pour `Clients`, `TypeDePrestation`, `Prestation`, `Paiement` et `Depense`, les en-têtes bruts sont comparés aux colonnes requises plus `id` ; pour `Journal`, aux colonnes `timestamp`, `action`, `entite`, `identifiant`, `description`, `avant`, `apres` ; pour `_Meta`, à `key` et `value`. Avant comparaison, les noms sont trimés et mis en minuscules ; un nom absent de la liste de sa feuille produit un avertissement, tandis que les feuilles sans liste connue ne sont pas contrôlées.'
+      'Les en-têtes des feuilles métier, de `Journal` et de `_Meta` sont comparés aux colonnes reconnues pour chaque feuille, après suppression des espaces et conversion en minuscules. Un en-tête inconnu produit un avertissement.'
     );
     const chkRawMissingHeaders = createCheck(
       'raw_missing_headers',
@@ -712,6 +705,7 @@ export function auditDatabaseReport(data: AuditData, options?: AuditOptions): Au
     const journalIdColumn = raw.journal.columns.identifiant;
     const paymentAddCounts = new Map<string, number>();
     raw.journal.rows.forEach((row) => {
+      if (row[raw.journal.columns.niveau] === 'DETAIL' || row[raw.journal.columns.statut] === 'ÉCHEC') return;
       const action = String(row[journalActionColumn] ?? '').trim().toLowerCase();
       const entity = String(row[journalEntityColumn] ?? '').trim().toLowerCase();
       const reference = String(row[journalIdColumn] ?? '').trim();

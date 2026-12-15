@@ -41,6 +41,7 @@ function defaultMockReturnValue(overrides = {}) {
     paiements: mockPaiements,
     prestations: mockPrestations,
     isLoading: false,
+    dataReady: true,
     addPaiement: vi.fn().mockResolvedValue(undefined),
     updatePaiement: vi.fn().mockResolvedValue(undefined),
     deletePaiement: vi.fn().mockResolvedValue(undefined),
@@ -82,6 +83,20 @@ describe('Paiements page', () => {
     renderPage()
 
     expect(screen.getByRole('status', { name: 'Chargement' })).toBeInTheDocument()
+  })
+
+  it('opens a linked payment after the initial snapshot becomes ready', async () => {
+    mockUseData.mockReturnValue(defaultMockReturnValue({ paiements: [], dataReady: false }))
+    const page = (
+      <MemoryRouter initialEntries={['/paiements?viewPayment=2603050001&filter=all']}>
+        <Paiements />
+      </MemoryRouter>
+    )
+    const { rerender } = render(page)
+    expect(screen.queryByText('Détails du paiement')).not.toBeInTheDocument()
+    mockUseData.mockReturnValue(defaultMockReturnValue())
+    rerender(<MemoryRouter><Paiements /></MemoryRouter>)
+    expect(await screen.findByText('Détails du paiement')).toBeInTheDocument()
   })
 
   // 2. Data display (references, clients, totals)
