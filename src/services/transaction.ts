@@ -5,6 +5,7 @@ import { getConfigValue, LATEST_SCHEMA_VERSION } from './googleSetup';
 import {
   loadSnapshot,
   logErrorEntry,
+  parseSheetNumber,
   sheetsRequest,
   toCellData,
   type ColumnMap,
@@ -318,9 +319,9 @@ function journalRow(
       : { ...before, ...operation.values };
   const values = after ?? before;
   const identifiant = operation.sheet === 'Prestation' && values
-    ? `${values.nom_client} · ${values.type_prestation} · ${formatDateForDisplay(String(values.date))} · ${formatCurrency(Number(values.montant))}`
+    ? `${values.nom_client} · ${values.type_prestation} · ${formatDateForDisplay(String(values.date))} · ${formatCurrency(parseSheetNumber(values.montant))}`
     : operation.sheet === 'Depense' && values
-      ? `${values.description} · ${values.compte} · ${formatDateForDisplay(String(values.date))} · ${formatCurrency(Number(values.montant))}`
+      ? `${values.description} · ${values.compte} · ${formatDateForDisplay(String(values.date))} · ${formatCurrency(parseSheetNumber(values.montant))}`
     : operation.journal.identifiant;
   return {
     action: operation.journal.action,

@@ -137,7 +137,10 @@ function getCellOptionalString(row: unknown[], columns: ColumnMap, colName: stri
 function getCellNumber(row: unknown[], columns: ColumnMap, colName: string, fallback = 0): number {
   const idx = columns[colName];
   if (idx === undefined) return fallback;
-  const value = row[idx];
+  return parseSheetNumber(row[idx]);
+}
+
+export function parseSheetNumber(value: unknown): number {
   if (value === undefined || value === null || value === '') return 0;
   if (typeof value === 'number') return Number.isFinite(value) ? value : Number.NaN;
   if (typeof value !== 'string') return Number.NaN;

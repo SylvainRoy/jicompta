@@ -10,6 +10,7 @@ import {
   addPrestation,
   addTypePrestation,
   deleteClient,
+  deleteDepense,
   deletePaiement,
   deletePrestation,
   deleteTypePrestation,
@@ -1000,6 +1001,23 @@ describe('atomic transactions', () => {
     expect(
       requests.find((request) => request.appendCells)?.appendCells?.rows
     ).toHaveLength(4);
+  });
+
+  it('formats accepted text amounts in cascade details and deleted expenses', async () => {
+    resetSheets({
+      prestations: [['2026-04-08', 'Client A', 'Conseil', '45,50', '', false, '', 'prestation-a']],
+    });
+    emulator.setSheet('Depense', DEPENSE_HEADERS, [
+      ['2026-04-08', 'Mon compte', '1\u202f234,50 €', 'Transport', 'depense-a'],
+    ]);
+    const snapshot = await loadSnapshot({ forWrite: true });
+    const original = snapshot.typesPrestations[0];
+    await updateTypePrestation(original, { ...original, nom: 'Formation' }, false);
+    await deleteDepense(snapshot.depenses[0], false);
+
+    const journal = emulator.raw('Journal').filter((row) => row[8] === 'DETAIL');
+    expect(journal.find((row) => row[2] === 'Prestation')?.[3]).toContain('45,50 €');
+    expect(journal.find((row) => row[2] === 'Depense')?.[3]).toContain('1\u202f234,50 €');
   });
 
   it('refuses stale updates and protects against row replacement', async () => {
