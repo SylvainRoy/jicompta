@@ -10,6 +10,7 @@ import Button from '@/components/common/Button';
 import { isRequired, isValidAmount } from '@/utils/validators';
 import { useData } from '@/contexts/DataContext';
 import { MON_COMPTE } from '@/constants';
+import { getTodayISO } from '@/utils/dateFormatter';
 
 interface DepenseFormProps {
   depense?: Depense;
@@ -21,7 +22,7 @@ export default function DepenseForm({ depense, onSubmit, onCancel }: DepenseForm
   const { clients, prestations } = useData();
 
   const [formData, setFormData] = useState<DepenseFormData>({
-    date: depense?.date || new Date().toISOString().split('T')[0],
+    date: depense?.date || getTodayISO(),
     compte: depense?.compte || MON_COMPTE,
     montant: depense ? String(depense.montant) : '',
     description: depense?.description || '',

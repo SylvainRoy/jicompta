@@ -7,11 +7,12 @@ import { loadAuthData } from './googleAuth';
 import { getConfigValue } from './googleSetup';
 import type { Paiement, Client, Prestation, Depense } from '@/types';
 import { TEMPLATE_PLACEHOLDERS, MON_COMPTE } from '@/constants';
-import { formatDateForDisplay } from '@/utils/dateFormatter';
+import { formatDateForDisplay, getTodayISO, getYearFromISO, isValidISODate } from '@/utils/dateFormatter';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { compareNames } from '@/utils/search';
 import { sumAmounts, toCents } from '@/utils/money';
 import { extractDriveFileId } from '@/utils/drive';
+import { isLegacyPaiementID, isValidPaiementID } from '@/utils/validators';
 
 const DOCS_API_BASE = 'https://docs.googleapis.com/v1';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -23,6 +24,19 @@ interface GoogleDriveFile {
 interface GoogleDriveResponse {
   id?: string;
   files?: GoogleDriveFile[];
+}
+
+export function paiementYear(paiement: Paiement): number {
+  if (paiement.date_encaissement && isValidISODate(paiement.date_encaissement)) {
+    const year = getYearFromISO(paiement.date_encaissement);
+    if (year !== null) return year;
+  }
+
+  if (isValidPaiementID(paiement.reference) || isLegacyPaiementID(paiement.reference)) {
+    return 2000 + parseInt(paiement.reference.slice(0, 2), 10);
+  }
+
+  return new Date().getFullYear();
 }
 
 /**
@@ -254,7 +268,7 @@ export async function generateFacture(
 
   try {
     // Get or create year subfolder
-    const year = new Date().getFullYear();
+    const year = paiementYear(paiement);
     const yearFolderId = await findOrCreateFolder(year.toString(), folderId);
 
     // Create document name
@@ -266,7 +280,7 @@ export async function generateFacture(
     // Prepare replacements - All variables available for factures
     const replacements: Record<string, string> = {
       [TEMPLATE_PLACEHOLDERS.FACTURE.REFERENCE_PAIEMENT]: paiement.reference,
-      [TEMPLATE_PLACEHOLDERS.FACTURE.DATE_FACTURE]: formatDateForDisplay(new Date().toISOString().split('T')[0]),
+      [TEMPLATE_PLACEHOLDERS.FACTURE.DATE_FACTURE]: formatDateForDisplay(getTodayISO()),
       [TEMPLATE_PLACEHOLDERS.FACTURE.NOM_CLIENT]: client.nom,
       [TEMPLATE_PLACEHOLDERS.FACTURE.EMAIL_CLIENT]: client.email,
       [TEMPLATE_PLACEHOLDERS.FACTURE.TELEPHONE_CLIENT]: client.telephone || 'Non renseigné',
@@ -313,7 +327,7 @@ export async function generateRecu(
 
   try {
     // Get or create year subfolder
-    const year = new Date().getFullYear();
+    const year = paiementYear(paiement);
     const yearFolderId = await findOrCreateFolder(year.toString(), folderId);
 
     // Create document name
@@ -325,7 +339,7 @@ export async function generateRecu(
     // Prepare replacements - All variables available for reçus
     const replacements: Record<string, string> = {
       [TEMPLATE_PLACEHOLDERS.RECU.REFERENCE_PAIEMENT]: paiement.reference,
-      [TEMPLATE_PLACEHOLDERS.RECU.DATE_FACTURE]: formatDateForDisplay(new Date().toISOString().split('T')[0]),
+      [TEMPLATE_PLACEHOLDERS.RECU.DATE_FACTURE]: formatDateForDisplay(getTodayISO()),
       [TEMPLATE_PLACEHOLDERS.RECU.DATE_ENCAISSEMENT]: formatDateForDisplay(paiement.date_encaissement),
       [TEMPLATE_PLACEHOLDERS.RECU.NOM_CLIENT]: client.nom,
       [TEMPLATE_PLACEHOLDERS.RECU.EMAIL_CLIENT]: client.email,
@@ -579,7 +593,7 @@ export function computeTaxReport(
                       'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'];
   const quarterNames = ['T1 (Janvier - Mars)', 'T2 (Avril - Juin)', 'T3 (Juillet - Septembre)', 'T4 (Octobre - Décembre)'];
 
-  const generatedOn = new Date().toISOString().split('T')[0];
+  const generatedOn = getTodayISO();
 
   return {
     year,

@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
 import { STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockClients, mockPrestations, mockPaiements } from '../../mocks/data'
-import { generateFacture, generateRecu, generateTaxReport, extractDriveFileId, checkFileLinks, listRepositoryFiles } from '@/services/googleDocs'
+import { generateFacture, generateRecu, generateTaxReport, extractDriveFileId, checkFileLinks, listRepositoryFiles, paiementYear } from '@/services/googleDocs'
 
 const DOCS_BASE = 'https://docs.googleapis.com/v1'
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
@@ -63,10 +63,71 @@ function setupPdfHandlers() {
   )
 }
 
+function setSystemTime(date: string) {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(date))
+  seedAuthAndConfig()
+}
+
+function captureYearFolderRequests() {
+  const searchedQueries: string[] = []
+  const createdFolders: string[] = []
+
+  server.use(
+    http.get(`${DRIVE_BASE}/files`, ({ request }) => {
+      searchedQueries.push(new URL(request.url).searchParams.get('q') || '')
+      return HttpResponse.json({ files: [] })
+    }),
+    http.post(`${DRIVE_BASE}/files`, async ({ request }) => {
+      const body = await request.json() as { name?: string }
+      createdFolders.push(body.name || '')
+      return HttpResponse.json({ id: 'year-folder-id' })
+    }),
+  )
+
+  return { searchedQueries, createdFolders }
+}
+
 describe('googleDocs service', () => {
   beforeEach(() => {
     seedAuthAndConfig()
     setupPdfHandlers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  describe('paiementYear', () => {
+    it('uses the encaissement year before the payment reference year', () => {
+      expect(paiementYear({
+        ...mockPaiements[0],
+        reference: '2512300001',
+        date_encaissement: '2026-01-05',
+      })).toBe(2026)
+    })
+
+    it('uses the current-format payment reference year when not encaisse', () => {
+      expect(paiementYear({
+        ...mockPaiements[1],
+        reference: '2512300001',
+      })).toBe(2025)
+    })
+
+    it('uses the legacy payment reference year when not encaisse', () => {
+      expect(paiementYear({
+        ...mockPaiements[1],
+        reference: '251203008',
+      })).toBe(2025)
+    })
+
+    it('falls back to the current year for an invalid reference', () => {
+      setSystemTime('2027-01-10T12:00:00')
+      expect(paiementYear({
+        ...mockPaiements[1],
+        reference: 'abc',
+      })).toBe(2027)
+    })
   })
 
   describe('generateFacture', () => {
@@ -110,6 +171,22 @@ describe('googleDocs service', () => {
       expect(replacements['{{NOM_CLIENT}}']).toBe('Martin & Co')
     })
 
+    it('uses the payment reference year for the folder when generated the following year', async () => {
+      setSystemTime('2027-01-10T12:00:00')
+      const { searchedQueries, createdFolders } = captureYearFolderRequests()
+
+      await generateFacture(
+        { ...mockPaiements[1], reference: '2612150001' },
+        mockClients[0],
+        [mockPrestations[0]],
+      )
+
+      expect(searchedQueries).toEqual(expect.arrayContaining([
+        expect.stringContaining("name='2026'"),
+      ]))
+      expect(createdFolders).toContain('2026')
+    })
+
     it('throws when not authenticated', async () => {
       localStorage.clear()
       await expect(
@@ -126,6 +203,22 @@ describe('googleDocs service', () => {
 
       const url = await generateRecu(paiement, client, prestations)
       expect(url).toBe('https://drive.google.com/file/d/pdf-file-id/view')
+    })
+
+    it('uses the encaissement year for the folder when generated the following year', async () => {
+      setSystemTime('2027-01-10T12:00:00')
+      const { searchedQueries, createdFolders } = captureYearFolderRequests()
+
+      await generateRecu(
+        { ...mockPaiements[0], date_encaissement: '2026-12-31' },
+        mockClients[1],
+        [mockPrestations[1]],
+      )
+
+      expect(searchedQueries).toEqual(expect.arrayContaining([
+        expect.stringContaining("name='2026'"),
+      ]))
+      expect(createdFolders).toContain('2026')
     })
 
     it('throws when paiement is not encaissé', async () => {

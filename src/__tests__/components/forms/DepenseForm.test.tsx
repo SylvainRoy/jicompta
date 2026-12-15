@@ -3,6 +3,7 @@ import { render, screen, within, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import DepenseForm from '@/components/forms/DepenseForm'
 import type { Depense } from '@/types'
+import { getTodayISO } from '@/utils/dateFormatter'
 
 vi.mock('@/contexts/DataContext', () => ({
   useData: () => ({
@@ -39,6 +40,11 @@ describe('DepenseForm', () => {
   it('shows "Ajouter" button in create mode', () => {
     render(<DepenseForm onSubmit={onSubmit} onCancel={onCancel} />)
     expect(screen.getByRole('button', { name: /Ajouter/ })).toBeInTheDocument()
+  })
+
+  it('defaults the date to today', () => {
+    render(<DepenseForm onSubmit={onSubmit} onCancel={onCancel} />)
+    expect(screen.getByDisplayValue(getTodayISO())).toBeInTheDocument()
   })
 
   it('pre-fills form in edit mode with "Modifier" button', () => {
