@@ -43,7 +43,7 @@ function setupPdfHandlers() {
     }),
     // Drive: export as PDF
     http.get(`${DRIVE_BASE}/files/:id/export`, () => {
-      return new HttpResponse(new Blob(['fake-pdf'], { type: 'application/pdf' }), {
+      return new HttpResponse(new TextEncoder().encode('fake-pdf'), {
         status: 200,
         headers: { 'Content-Type': 'application/pdf' },
       })
