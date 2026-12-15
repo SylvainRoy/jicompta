@@ -4,10 +4,9 @@
  */
 
 import { useState, useMemo } from 'react';
-import type { Paiement, PaiementFormData, Prestation, ModeEncaissement } from '@/types';
+import type { Paiement, Prestation, ModeEncaissement } from '@/types';
 import Input from '@/components/common/Input';
 import Button from '@/components/common/Button';
-import { isRequired } from '@/utils/validators';
 import { formatDateForInput } from '@/utils/dateFormatter';
 import { formatCurrency } from '@/utils/currencyFormatter';
 import { compareNames } from '@/utils/search';

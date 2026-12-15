@@ -93,7 +93,7 @@ export default function Depenses() {
     try {
       await deleteDepense(deletingDepense);
       setDeletingDepense(null);
-    } catch (error) {
+    } catch {
       // Error is handled by DataContext
     } finally {
       setIsDeleting(false);
@@ -184,7 +184,6 @@ export default function Depenses() {
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
               {filteredDepenses.map((depense, index) => {
-                const originalIndex = depenses.indexOf(depense);
                 return (
                   <tr key={index} className="hover:bg-gray-50">
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">
@@ -244,7 +243,6 @@ export default function Depenses() {
           />
         ) : (
           filteredDepenses.map((depense, index) => {
-            const originalIndex = depenses.indexOf(depense);
             return (
               <DepenseCard
                 key={index}

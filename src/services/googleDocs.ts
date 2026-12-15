@@ -16,15 +16,19 @@ import { extractDriveFileId } from '@/utils/drive';
 const DOCS_API_BASE = 'https://docs.googleapis.com/v1';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 
-interface DocumentRequest {
-  method: string;
-  body?: unknown;
+interface GoogleDriveFile {
+  id: string;
+}
+
+interface GoogleDriveResponse {
+  id?: string;
+  files?: GoogleDriveFile[];
 }
 
 /**
  * Make a request to Google Docs API
  */
-async function docsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<any> {
+async function docsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<unknown> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
@@ -54,7 +58,7 @@ async function docsRequest(endpoint: string, method: string = 'GET', body?: unkn
 /**
  * Make a request to Google Drive API
  */
-async function driveRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<any> {
+async function driveRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<GoogleDriveResponse | null> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
@@ -88,7 +92,7 @@ async function driveRequest(endpoint: string, method: string = 'GET', body?: unk
     return null;
   }
 
-  return JSON.parse(text);
+  return JSON.parse(text) as GoogleDriveResponse;
 }
 
 /**
@@ -97,7 +101,7 @@ async function driveRequest(endpoint: string, method: string = 'GET', body?: unk
 async function findOrCreateFolder(folderName: string, parentFolderId: string): Promise<string> {
   // Search for existing folder
   const query = `name='${folderName}' and '${parentFolderId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`;
-  const response = await driveRequest(`/files?q=${encodeURIComponent(query)}&fields=files(id,name)`);
+  const response = (await driveRequest(`/files?q=${encodeURIComponent(query)}&fields=files(id,name)`))!;
 
   if (response.files && response.files.length > 0) {
     // Folder exists, return its ID
@@ -105,25 +109,25 @@ async function findOrCreateFolder(folderName: string, parentFolderId: string): P
   }
 
   // Folder doesn't exist, create it
-  const createResponse = await driveRequest(`/files`, 'POST', {
+  const createResponse = (await driveRequest(`/files`, 'POST', {
     name: folderName,
     mimeType: 'application/vnd.google-apps.folder',
     parents: [parentFolderId],
-  });
+  }))!;
 
-  return createResponse.id;
+  return createResponse.id!;
 }
 
 /**
  * Copy a Google Doc template
  */
 async function copyDocument(templateId: string, name: string, folderId: string): Promise<string> {
-  const response = await driveRequest(`/files/${templateId}/copy`, 'POST', {
+  const response = (await driveRequest(`/files/${templateId}/copy`, 'POST', {
     name,
     parents: [folderId],
-  });
+  }))!;
 
-  return response.id;
+  return response.id!;
 }
 
 /**

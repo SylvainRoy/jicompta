@@ -15,14 +15,6 @@ interface TokenResponse {
   id_token?: string;
 }
 
-// Decoded ID token payload
-interface IDTokenPayload {
-  email: string;
-  name: string;
-  picture?: string;
-  sub: string;
-}
-
 /**
  * Initialize Google OAuth
  */
@@ -86,26 +78,6 @@ export function parseAuthCallback(): TokenResponse | null {
     token_type: params.get('token_type') || 'Bearer',
     id_token: params.get('id_token') || undefined,
   };
-}
-
-/**
- * Decode JWT token (ID token)
- */
-function decodeJWT(token: string): IDTokenPayload | null {
-  try {
-    const base64Url = token.split('.')[1];
-    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
-    );
-    return JSON.parse(jsonPayload);
-  } catch (error) {
-    console.error('Failed to decode JWT:', error);
-    return null;
-  }
 }
 
 /**

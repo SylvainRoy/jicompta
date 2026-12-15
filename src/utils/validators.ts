@@ -90,7 +90,6 @@ export function isValidPaiementID(id: string): boolean {
   // Must be 10 digits
   if (!/^\d{10}$/.test(id)) return false;
 
-  const yy = parseInt(id.substring(0, 2), 10);
   const mm = parseInt(id.substring(2, 4), 10);
   const dd = parseInt(id.substring(4, 6), 10);
 

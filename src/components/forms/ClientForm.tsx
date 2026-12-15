@@ -3,7 +3,7 @@
  * Used for creating and editing clients
  */
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import type { Client, ClientFormData } from '@/types';
 import Input from '@/components/common/Input';
 import Button from '@/components/common/Button';

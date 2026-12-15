@@ -4,7 +4,6 @@
 
 import { useState, useMemo } from 'react';
 import { useData } from '@/contexts/DataContext';
-import { useNotification } from '@/contexts/NotificationContext';
 import type { Client } from '@/types';
 import Button from '@/components/common/Button';
 import Modal, { ConfirmModal } from '@/components/common/Modal';
@@ -18,7 +17,6 @@ import { matchesSearch, compareNames } from '@/utils/search';
 
 export default function Clients() {
   const { clients, prestations, paiements, depenses, isLoading, addClient, updateClient, deleteClient } = useData();
-  const { error: notifyError } = useNotification();
 
   // UI State
   const [searchQuery, setSearchQuery] = useState('');
@@ -35,7 +33,7 @@ export default function Clients() {
 
   // Filtered clients based on search
   const filteredClients = useMemo(() => {
-    let filtered = searchQuery.trim()
+    const filtered = searchQuery.trim()
       ? clients.filter((client) =>
           matchesSearch(searchQuery, client.nom, client.email, client.telephone, client.numero_siret)
         )
@@ -91,7 +89,7 @@ export default function Clients() {
       try {
         await deleteClient(deletingClient);
         setDeletingClient(null);
-      } catch (error) {
+      } catch {
         // Error is handled in DataContext
         setDeletingClient(null);
       } finally {

@@ -258,10 +258,8 @@ describe('googleSetup service', () => {
 
     it('returns config when full setup is detected', async () => {
       // Chain of Drive API calls for detectSetupInFolder
-      let callCount = 0
       server.use(
         http.get(`${DRIVE_BASE}/files`, ({ request }) => {
-          callCount++
           const url = new URL(request.url)
           const q = url.searchParams.get('q') || ''
 

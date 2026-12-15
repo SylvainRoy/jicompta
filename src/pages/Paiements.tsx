@@ -305,7 +305,6 @@ export default function Paiements() {
           {/* Card View */}
           <div className="lg:hidden space-y-4">
             {filteredPaiements.map((paiement) => {
-              const actualIndex = paiements.indexOf(paiement);
               const prestationsCount = getPrestationsCount(paiement.reference);
               return (
                 <PaiementCard

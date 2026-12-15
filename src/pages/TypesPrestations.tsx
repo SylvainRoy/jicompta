@@ -4,7 +4,6 @@
 
 import { useState, useMemo } from 'react';
 import { useData } from '@/contexts/DataContext';
-import { useNotification } from '@/contexts/NotificationContext';
 import type { TypePrestation } from '@/types';
 import Button from '@/components/common/Button';
 import Modal, { ConfirmModal } from '@/components/common/Modal';
@@ -19,7 +18,6 @@ import { matchesSearch, compareNames } from '@/utils/search';
 
 export default function TypesPrestations() {
   const { typesPrestations, prestations, isLoading, addTypePrestation, updateTypePrestation, deleteTypePrestation } = useData();
-  const { error: notifyError } = useNotification();
 
   // UI State
   const [searchQuery, setSearchQuery] = useState('');
@@ -36,7 +34,7 @@ export default function TypesPrestations() {
 
   // Filtered types based on search
   const filteredTypes = useMemo(() => {
-    let filtered = searchQuery.trim()
+    const filtered = searchQuery.trim()
       ? typesPrestations.filter((type) => matchesSearch(searchQuery, type.nom))
       : typesPrestations;
 
@@ -86,7 +84,7 @@ export default function TypesPrestations() {
       try {
         await deleteTypePrestation(deletingType);
         setDeletingType(null);
-      } catch (error) {
+      } catch {
         // Error is handled in DataContext
         setDeletingType(null);
       } finally {

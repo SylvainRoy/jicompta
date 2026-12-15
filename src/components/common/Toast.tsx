@@ -2,7 +2,6 @@
  * Toast Notification Component
  */
 
-import { useEffect } from 'react';
 import type { Notification } from '@/types';
 
 interface ToastProps {

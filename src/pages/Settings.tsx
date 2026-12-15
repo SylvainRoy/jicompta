@@ -67,6 +67,7 @@ export default function Settings() {
         getEnvironment(config.spreadsheetId).then(setRepoEnvironment).catch(() => setRepoEnvironment('production'));
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- config changes trigger reloads; this callback is recreated every render
   }, [isConfigured, config]);
 
   const loadBackupsList = async () => {
