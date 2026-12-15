@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
-import { STORAGE_KEYS } from '@/constants'
+import { API_LIMITS, STORAGE_KEYS } from '@/constants'
 import { mockConfig } from '../../mocks/data'
+import { setRetryBaseDelay } from '@/services/apiRetry'
 import {
   loadConfig,
   getConfigValue,
@@ -21,12 +22,38 @@ import {
   setSafeMode,
   verifyEnvironmentAccess,
   clearEnvironmentCache,
+  defaultEnvironmentForHost,
   PRODUCTION_DOMAIN,
   LATEST_SCHEMA_VERSION,
 } from '@/services/googleSetup'
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets'
 const DRIVE_BASE = 'https://www.googleapis.com/drive/v3'
+
+function mockSpreadsheetCreation() {
+  const creationBodies: { properties?: { locale?: string }; sheets?: unknown[] }[] = []
+  const valuesBodies: { data?: { range: string; values: unknown[][] }[] }[] = []
+
+  server.use(
+    http.post(SHEETS_BASE, async ({ request }) => {
+      const body = await request.json() as typeof creationBodies[number]
+      creationBodies.push(body)
+      return HttpResponse.json({
+        spreadsheetId: 'new-spreadsheet',
+        sheets: body.sheets?.map((_, sheetId) => ({ properties: { sheetId } })),
+      })
+    }),
+    http.post(/\/v4\/spreadsheets\/[^/]+\/values:batchUpdate$/, async ({ request }) => {
+      valuesBodies.push(await request.json() as typeof valuesBodies[number])
+      return HttpResponse.json({})
+    }),
+    http.post(/\/v4\/spreadsheets\/[^/]+:batchUpdate$/, () => HttpResponse.json({})),
+    http.get(`${DRIVE_BASE}/files/new-spreadsheet`, () => HttpResponse.json({ parents: [] })),
+    http.patch(`${DRIVE_BASE}/files/new-spreadsheet`, () => HttpResponse.json({}))
+  )
+
+  return { creationBodies, valuesBodies }
+}
 
 function seedAuth() {
   localStorage.setItem(STORAGE_KEYS.AUTH_USER, JSON.stringify({
@@ -83,6 +110,11 @@ describe('googleSetup service', () => {
   beforeEach(() => {
     seedAuth()
     clearEnvironmentCache()
+    setRetryBaseDelay(0)
+  })
+
+  afterEach(() => {
+    setRetryBaseDelay(API_LIMITS.RETRY_DELAY)
   })
 
   // ==================== loadConfig ====================
@@ -129,34 +161,11 @@ describe('googleSetup service', () => {
 
   describe('createSpreadsheet', () => {
     it('sets the spreadsheet locale to fr_FR', async () => {
-      let creationBody: { properties?: { locale?: string }; sheets?: { properties?: { sheetId: number } }[] } = {}
-      let valuesBody: { data?: { range: string; values: unknown[][] }[] } = {}
-      server.use(
-        http.post(SHEETS_BASE, async ({ request }) => {
-          creationBody = await request.json()
-          return HttpResponse.json({
-            spreadsheetId: 'new-spreadsheet',
-            sheets: creationBody.sheets?.map((_, sheetId) => ({ properties: { sheetId } })),
-          })
-        }),
-        http.post(/\/v4\/spreadsheets\/[^/]+\/values:batchUpdate$/, async ({ request }) => {
-          valuesBody = await request.json()
-          return HttpResponse.json({})
-        }),
-        http.post(/\/v4\/spreadsheets\/[^/]+:batchUpdate$/, () =>
-          HttpResponse.json({})
-        ),
-        http.get(`${DRIVE_BASE}/files/new-spreadsheet`, () =>
-          HttpResponse.json({ parents: [] })
-        ),
-        http.patch(`${DRIVE_BASE}/files/new-spreadsheet`, () =>
-          HttpResponse.json({})
-        )
-      )
+      const { creationBodies, valuesBodies } = mockSpreadsheetCreation()
 
       await expect(createSpreadsheet('folder-id')).resolves.toBe('new-spreadsheet')
-      expect(creationBody.properties?.locale).toBe('fr_FR')
-      expect(valuesBody.data).toEqual(expect.arrayContaining([
+      expect(creationBodies[0].properties?.locale).toBe('fr_FR')
+      expect(valuesBodies[0].data).toEqual(expect.arrayContaining([
         { range: 'Clients!A1:F1', values: [['nom', 'email', 'telephone', 'adresse', 'numero_siret', 'id']] },
         { range: 'TypeDePrestation!A1:C1', values: [['nom', 'montant_suggere', 'id']] },
         { range: 'Prestation!A1:H1', values: [['date', 'nom_client', 'type_prestation', 'montant', 'paiement_id', 'associatif', 'notes', 'id']] },
@@ -167,12 +176,26 @@ describe('googleSetup service', () => {
           values: [
             ['key', 'value'],
             ['schema_version', String(LATEST_SCHEMA_VERSION)],
-            ['environment', 'production'],
+            ['environment', 'test'],
             ['revision', '0'],
             ['last_paiement_reference', ''],
           ],
         },
       ]))
+    })
+
+    it.each([
+      ['test', 'jicompta-test.web.app'],
+      ['production', 'jicompta.web.app'],
+    ] as const)('writes the %s environment for host %s', async (expectedEnvironment, hostname) => {
+      const { valuesBodies } = mockSpreadsheetCreation()
+      const environment = defaultEnvironmentForHost(hostname)
+
+      await createSpreadsheet('folder-id', environment)
+
+      const metaValues = valuesBodies[0].data?.find(({ range }) => range === '_Meta!A1:B5')?.values
+      expect(environment).toBe(expectedEnvironment)
+      expect(metaValues).toContainEqual(['environment', expectedEnvironment])
     })
   })
 
@@ -258,10 +281,8 @@ describe('googleSetup service', () => {
 
     it('returns config when full setup is detected', async () => {
       // Chain of Drive API calls for detectSetupInFolder
-      let callCount = 0
       server.use(
         http.get(`${DRIVE_BASE}/files`, ({ request }) => {
-          callCount++
           const url = new URL(request.url)
           const q = url.searchParams.get('q') || ''
 
@@ -662,6 +683,57 @@ describe('googleSetup service', () => {
       expect(env).toBe('production')
     })
 
+    it.each([
+      ['HTTP 500', () => new HttpResponse(null, { status: 500 })],
+      ['network failure', () => HttpResponse.error()],
+    ])('throws and does not cache an environment read failure (%s)', async (_failure, failureResponse) => {
+      let calls = 0
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          calls++
+          if (calls <= API_LIMITS.MAX_RETRIES) return failureResponse()
+          return HttpResponse.json({ values: [['environment', 'test']] })
+        })
+      )
+
+      await expect(getEnvironment('failing-sheet')).rejects.toThrow(
+        "Impossible de lire l'environnement du dépôt :"
+      )
+      expect(calls).toBe(API_LIMITS.MAX_RETRIES)
+      await expect(getEnvironment('failing-sheet')).resolves.toBe('test')
+      expect(calls).toBe(API_LIMITS.MAX_RETRIES + 1)
+    })
+
+    it('retries a 429 sheets response and then succeeds', async () => {
+      let calls = 0
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          calls++
+          return calls === 1
+            ? new HttpResponse(null, { status: 429 })
+            : HttpResponse.json({ values: [['environment', 'test']] })
+        })
+      )
+
+      await expect(getEnvironment('quota-sheet')).resolves.toBe('test')
+      expect(calls).toBe(2)
+    })
+
+    it('shows the quota error after the final 429 sheets response', async () => {
+      let calls = 0
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
+          calls++
+          return new HttpResponse(null, { status: 429 })
+        })
+      )
+
+      await expect(getEnvironment('quota-sheet')).rejects.toThrow(
+        "Impossible de lire l'environnement du dépôt : Quota de requêtes Google dépassé (HTTP 429). Réessayez dans une minute."
+      )
+      expect(calls).toBe(API_LIMITS.MAX_RETRIES)
+    })
+
     it('allows production environment when on PRODUCTION_DOMAIN', async () => {
       server.use(
         http.get(`${SHEETS_BASE}/:id/values/:range*`, () => {
@@ -693,6 +765,26 @@ describe('googleSetup service', () => {
         })
       )
       await expect(verifyEnvironmentAccess('test-sheet', 'localhost')).resolves.not.toThrow()
+    })
+
+    it('propagates environment read errors instead of treating the repository as production', async () => {
+      server.use(
+        http.get(`${SHEETS_BASE}/:id/values/:range*`, () =>
+          new HttpResponse(null, { status: 500 })
+        )
+      )
+
+      await expect(verifyEnvironmentAccess('failing-sheet', 'localhost')).rejects.toThrow(
+        "Impossible de lire l'environnement du dépôt :"
+      )
+    })
+  })
+
+  describe('defaultEnvironmentForHost', () => {
+    it('selects production only for the production hostname', () => {
+      expect(defaultEnvironmentForHost('jicompta.web.app')).toBe('production')
+      expect(defaultEnvironmentForHost('jicompta-test.web.app')).toBe('test')
+      expect(defaultEnvironmentForHost('localhost')).toBe('test')
     })
   })
 

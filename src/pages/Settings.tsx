@@ -65,9 +65,10 @@ export default function Settings() {
     if (isConfigured && config) {
       loadBackupsList();
       if (config.spreadsheetId) {
-        getEnvironment(config.spreadsheetId).then(setRepoEnvironment).catch(() => setRepoEnvironment('production'));
+        getEnvironment(config.spreadsheetId).then(setRepoEnvironment).catch(() => setRepoEnvironment(null));
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- config changes trigger reloads; this callback is recreated every render
   }, [isConfigured, config]);
 
   const loadBackupsList = async () => {
@@ -118,6 +119,7 @@ export default function Settings() {
       notifyError('Échec de la restauration');
     } finally {
       setIsRestoring(false);
+      await loadBackupsList();
     }
   };
 
@@ -135,7 +137,8 @@ export default function Settings() {
     } catch (error) {
       console.error('Failed to preview backup:', error);
       if (restorePreviewRequestRef.current === requestId) {
-        setRestorePreviewError('Impossible de préparer l’aperçu de cette sauvegarde.');
+        const message = error instanceof Error ? error.message : String(error);
+        setRestorePreviewError(`Impossible de préparer l’aperçu de cette sauvegarde : ${message}`);
         notifyError('Impossible de lire la sauvegarde');
       }
     } finally {
@@ -832,7 +835,17 @@ export default function Settings() {
                 <p className="text-gray-600" role="status">Lecture et vérification de la sauvegarde...</p>
               )}
               {restorePreviewError && (
-                <p className="text-red-700" role="alert">{restorePreviewError}</p>
+                <div>
+                  <p className="text-red-700" role="alert">{restorePreviewError}</p>
+                  <Button
+                    onClick={() => { void openRestoreConfirm(showRestoreConfirm); }}
+                    variant="secondary"
+                    size="sm"
+                    disabled={isLoadingRestorePreview}
+                  >
+                    Réessayer
+                  </Button>
+                </div>
               )}
               {restorePreview?.backupId === showRestoreConfirm.id && (
                 <>

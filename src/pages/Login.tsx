@@ -87,6 +87,7 @@ export default function Login() {
     if (isAuthenticated && !isConfigured && !hasSearched.current && !isSearchingConfig && !configFound) {
       searchForConfig();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- auth/config state intentionally gates this one-time search
   }, [isAuthenticated, isConfigured, isSearchingConfig, configFound]);
 
   // Navigate immediately if already configured from localStorage

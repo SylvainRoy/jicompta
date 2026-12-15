@@ -9,7 +9,6 @@ import {
   sheetsRequest,
   toCellData,
   type ColumnMap,
-  type DataSheetTab,
   type WriteSnapshot,
 } from './googleSheets';
 import { withWriteLock } from './writeLock';

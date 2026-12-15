@@ -249,7 +249,7 @@ export default function Paiements() {
             <div>
               <h3 className="text-sm font-medium text-yellow-800">Aucune prestation disponible</h3>
               <p className="text-sm text-yellow-700 mt-1">
-                Toutes les prestations sont déjà liées à un paiement encaissé. Créez de nouvelles prestations pour pouvoir créer un paiement.
+                Toutes les prestations sont déjà liées à un paiement ou sont associatives. Créez de nouvelles prestations pour pouvoir créer un paiement.
               </p>
             </div>
           </div>
@@ -310,7 +310,6 @@ export default function Paiements() {
           {/* Card View */}
           <div className="lg:hidden space-y-4">
             {filteredPaiements.map((paiement) => {
-              const actualIndex = paiements.indexOf(paiement);
               const prestationsCount = getPrestationsCount(paiement.reference);
               return (
                 <PaiementCard

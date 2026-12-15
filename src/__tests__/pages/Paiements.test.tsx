@@ -151,6 +151,9 @@ describe('Paiements page', () => {
     renderPage()
 
     expect(screen.getByText('Aucune prestation disponible')).toBeInTheDocument()
+    expect(screen.getByText(
+      'Toutes les prestations sont déjà liées à un paiement ou sont associatives. Créez de nouvelles prestations pour pouvoir créer un paiement.'
+    )).toBeInTheDocument()
   })
 
   // 6. Search filtering by client

@@ -20,6 +20,7 @@ import {
 } from './googleSheets';
 import { withWriteLock } from './writeLock';
 import { createJournalAction, JOURNAL_COLUMNS, journalValues } from './journal';
+import { fetchWithRetry } from './apiRetry';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -37,10 +38,45 @@ export interface SetupConfig {
   folderName: string;
 }
 
+interface GoogleSheetsResponse {
+  spreadsheetId?: string;
+  sheets?: { properties: { title: string; sheetId: number; gridProperties?: { columnCount: number } } }[];
+  values?: unknown[][];
+  valueRanges?: { values?: unknown[][] }[];
+}
+
+interface GoogleDriveFile {
+  id: string;
+  name: string;
+  createdTime?: string;
+}
+
+interface GoogleDriveResponse {
+  id?: string;
+  name?: string;
+  createdTime?: string;
+  parents?: string[];
+  files?: GoogleDriveFile[];
+}
+
+interface SheetsFormatRequest {
+  repeatCell: {
+    range: {
+      sheetId: number;
+      startRowIndex: number;
+      endRowIndex: number;
+      startColumnIndex?: number;
+      endColumnIndex?: number;
+    };
+    cell: { userEnteredFormat: { textFormat: { bold: boolean } } };
+    fields: string;
+  };
+}
+
 /**
  * Make a request to Google Sheets API
  */
-async function sheetsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<any> {
+async function sheetsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<GoogleSheetsResponse> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
@@ -57,20 +93,23 @@ async function sheetsRequest(endpoint: string, method: string = 'GET', body?: un
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(url, options);
+  const response = await fetchWithRetry(url, options);
 
   if (!response.ok) {
+    if (response.status === 429) {
+      throw new Error('Quota de requêtes Google dépassé (HTTP 429). Réessayez dans une minute.');
+    }
     const error = await response.text();
     throw new Error(`Sheets API error: ${response.status} - ${error}`);
   }
 
-  return response.json();
+  return (await response.json()) as GoogleSheetsResponse;
 }
 
 /**
  * Make a request to Google Drive API
  */
-async function driveRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<any> {
+async function driveRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<GoogleDriveResponse | null> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
@@ -87,9 +126,12 @@ async function driveRequest(endpoint: string, method: string = 'GET', body?: unk
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(url, options);
+  const response = await fetchWithRetry(url, options);
 
   if (!response.ok) {
+    if (response.status === 429) {
+      throw new Error('Quota de requêtes Google dépassé (HTTP 429). Réessayez dans une minute.');
+    }
     const error = await response.text();
     throw new Error(`Drive API error: ${response.status} - ${error}`);
   }
@@ -103,13 +145,13 @@ async function driveRequest(endpoint: string, method: string = 'GET', body?: unk
     return null;
   }
 
-  return JSON.parse(text);
+  return JSON.parse(text) as GoogleDriveResponse;
 }
 
 /**
  * Make a request to Google Docs API
  */
-async function docsRequest(endpoint: string, method: string = 'GET', body?: unknown): Promise<any> {
+async function docsRequest<T = unknown>(endpoint: string, method: string = 'GET', body?: unknown): Promise<T> {
   const user = loadAuthData();
   if (!user) throw new Error('Not authenticated');
 
@@ -133,14 +175,14 @@ async function docsRequest(endpoint: string, method: string = 'GET', body?: unkn
     throw new Error(`Docs API error: ${response.status} - ${error}`);
   }
 
-  return response.json();
+  return (await response.json()) as T;
 }
 
 /**
  * Create a folder in Google Drive
  */
 async function createFolder(name: string, parentId?: string): Promise<string> {
-  const metadata: any = {
+  const metadata: { name: string; mimeType: string; parents?: string[] } = {
     name,
     mimeType: 'application/vnd.google-apps.folder',
   };
@@ -149,8 +191,8 @@ async function createFolder(name: string, parentId?: string): Promise<string> {
     metadata.parents = [parentId];
   }
 
-  const response = await driveRequest('/files', 'POST', metadata);
-  return response.id;
+  const response = (await driveRequest('/files', 'POST', metadata))!;
+  return response.id!;
 }
 
 /**
@@ -181,7 +223,10 @@ export async function createFolderStructure(folderName: string = 'Comptabilite')
 /**
  * Create the Compta spreadsheet with all sheets and headers
  */
-export async function createSpreadsheet(folderId: string): Promise<string> {
+export async function createSpreadsheet(
+  folderId: string,
+  environment: 'production' | 'test' = defaultEnvironmentForHost()
+): Promise<string> {
   const spreadsheet = await sheetsRequest('', 'POST', {
     properties: {
       title: 'Compta',
@@ -245,10 +290,10 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
     ],
   });
 
-  const spreadsheetId = spreadsheet.spreadsheetId;
+  const spreadsheetId = spreadsheet.spreadsheetId!;
 
   // Get the actual sheet IDs from the response
-  const sheetIds = spreadsheet.sheets.map((sheet: any) => sheet.properties.sheetId);
+  const sheetIds = spreadsheet.sheets!.map((sheet) => sheet.properties.sheetId);
 
   // Add headers to each sheet
   const updates = [
@@ -281,7 +326,7 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
       values: [
         ['key', 'value'],
         ['schema_version', String(LATEST_SCHEMA_VERSION)],
-        ['environment', 'production'],
+        ['environment', environment],
         ['revision', '0'],
         ['last_paiement_reference', ''],
       ],
@@ -317,7 +362,7 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
   });
 
   // Move spreadsheet to Comptabilite folder
-  const file = await driveRequest(`/files/${spreadsheetId}?fields=parents`, 'GET');
+  const file = (await driveRequest(`/files/${spreadsheetId}?fields=parents`, 'GET'))!;
   const previousParents = file.parents ? file.parents.join(',') : '';
 
   await driveRequest(
@@ -335,14 +380,14 @@ export async function createTemplate(type: 'facture' | 'recu', folderId: string)
   const title = type === 'facture' ? 'Modèle de Facture' : 'Modèle de Reçu';
 
   // Create the document
-  const doc = await docsRequest('/documents', 'POST', {
+  const doc = await docsRequest<{ documentId: string }>('/documents', 'POST', {
     title,
   });
 
   const documentId = doc.documentId;
 
   // Move to folder
-  const file = await driveRequest(`/files/${documentId}?fields=parents`, 'GET');
+  const file = (await driveRequest(`/files/${documentId}?fields=parents`, 'GET'))!;
   const previousParents = file.parents ? file.parents.join(',') : '';
 
   await driveRequest(
@@ -446,7 +491,7 @@ const MIGRATIONS: Migration[] = [
     run: async (spreadsheetId: string) => {
       const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
       const sheets = spreadsheet.sheets || [];
-      if (sheets.some((sheet: any) => sheet.properties.title === 'Depense')) return;
+      if (sheets.some((sheet) => sheet.properties.title === 'Depense')) return;
 
       await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', {
         requests: [{
@@ -464,7 +509,7 @@ const MIGRATIONS: Migration[] = [
       });
 
       const updated = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
-      const depenseSheet = updated.sheets.find((s: any) => s.properties.title === 'Depense');
+      const depenseSheet = updated.sheets!.find((sheet) => sheet.properties.title === 'Depense');
       if (depenseSheet) {
         await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', {
           requests: [{
@@ -485,7 +530,8 @@ const MIGRATIONS: Migration[] = [
     run: async (spreadsheetId: string) => {
       const range = 'Prestation!F1:F1';
       const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent(range)}`);
-      if (response.values?.length > 0 && response.values[0].length > 0) return;
+      const values = response.values;
+      if (values && values.length > 0 && values[0].length > 0) return;
 
       await sheetsRequest(`/${spreadsheetId}/values/Prestation!F1:F1?valueInputOption=RAW`, 'PUT', {
         values: [['associatif']],
@@ -494,7 +540,7 @@ const MIGRATIONS: Migration[] = [
       const prestationsResponse = await sheetsRequest(
         `/${spreadsheetId}/values/${encodeURIComponent('Prestation!A2:E')}`
       );
-      if (prestationsResponse.values?.length > 0) {
+      if (prestationsResponse.values && prestationsResponse.values.length > 0) {
         const defaultValues = prestationsResponse.values.map(() => ['FALSE']);
         await sheetsRequest(`/${spreadsheetId}/values/Prestation!F2:F?valueInputOption=RAW`, 'PUT', {
           values: defaultValues,
@@ -502,7 +548,7 @@ const MIGRATIONS: Migration[] = [
       }
 
       const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
-      const prestationSheet = spreadsheet.sheets.find((s: any) => s.properties.title === 'Prestation');
+      const prestationSheet = spreadsheet.sheets!.find((sheet) => sheet.properties.title === 'Prestation');
       if (prestationSheet) {
         await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', {
           requests: [{
@@ -530,7 +576,7 @@ const MIGRATIONS: Migration[] = [
     run: async (spreadsheetId: string) => {
       // Add 'notes' column to Prestation sheet (column G)
       const prestationHeaders = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('Prestation!1:1')}`);
-      const prestationHasNotes = prestationHeaders.values?.[0]?.some((h: string) => String(h).toLowerCase() === 'notes');
+      const prestationHasNotes = prestationHeaders.values?.[0]?.some((header) => String(header).toLowerCase() === 'notes');
       if (!prestationHasNotes) {
         const nextCol = (prestationHeaders.values?.[0]?.length ?? 6) + 1;
         const colLetter = String.fromCharCode(64 + nextCol);
@@ -541,7 +587,7 @@ const MIGRATIONS: Migration[] = [
 
       // Add 'notes' column to Paiement sheet (column H)
       const paiementHeaders = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('Paiement!1:1')}`);
-      const paiementHasNotes = paiementHeaders.values?.[0]?.some((h: string) => String(h).toLowerCase() === 'notes');
+      const paiementHasNotes = paiementHeaders.values?.[0]?.some((header) => String(header).toLowerCase() === 'notes');
       if (!paiementHasNotes) {
         const nextCol = (paiementHeaders.values?.[0]?.length ?? 7) + 1;
         const colLetter = String.fromCharCode(64 + nextCol);
@@ -552,12 +598,12 @@ const MIGRATIONS: Migration[] = [
 
       // Bold the new header cells
       const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
-      const formatRequests: any[] = [];
+      const formatRequests: SheetsFormatRequest[] = [];
 
-      const prestationSheet = spreadsheet.sheets.find((s: any) => s.properties.title === 'Prestation');
+      const prestationSheet = spreadsheet.sheets!.find((sheet) => sheet.properties.title === 'Prestation');
       if (prestationSheet) {
         const updatedHeaders = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('Prestation!1:1')}`);
-        const notesIdx = updatedHeaders.values?.[0]?.findIndex((h: string) => String(h).toLowerCase() === 'notes');
+        const notesIdx = updatedHeaders.values?.[0]?.findIndex((header) => String(header).toLowerCase() === 'notes');
         if (notesIdx !== undefined && notesIdx >= 0) {
           formatRequests.push({
             repeatCell: {
@@ -573,10 +619,10 @@ const MIGRATIONS: Migration[] = [
         }
       }
 
-      const paiementSheet = spreadsheet.sheets.find((s: any) => s.properties.title === 'Paiement');
+      const paiementSheet = spreadsheet.sheets!.find((sheet) => sheet.properties.title === 'Paiement');
       if (paiementSheet) {
         const updatedHeaders = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('Paiement!1:1')}`);
-        const notesIdx = updatedHeaders.values?.[0]?.findIndex((h: string) => String(h).toLowerCase() === 'notes');
+        const notesIdx = updatedHeaders.values?.[0]?.findIndex((header) => String(header).toLowerCase() === 'notes');
         if (notesIdx !== undefined && notesIdx >= 0) {
           formatRequests.push({
             repeatCell: {
@@ -605,7 +651,7 @@ const MIGRATIONS: Migration[] = [
     run: async (spreadsheetId: string) => {
       const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
       const sheets = spreadsheet.sheets || [];
-      if (sheets.some((s: any) => s.properties.title === 'Journal')) return;
+      if (sheets.some((sheet) => sheet.properties.title === 'Journal')) return;
 
       await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', {
         requests: [{
@@ -623,7 +669,7 @@ const MIGRATIONS: Migration[] = [
       });
 
       const updated = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
-      const journalSheet = updated.sheets.find((s: any) => s.properties.title === 'Journal');
+      const journalSheet = updated.sheets!.find((sheet) => sheet.properties.title === 'Journal');
       if (journalSheet) {
         await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', {
           requests: [{
@@ -644,7 +690,7 @@ const MIGRATIONS: Migration[] = [
       await ensureMetaSheet(spreadsheetId);
       const response = await sheetsRequest(`/${spreadsheetId}/values/${encodeURIComponent('_Meta!A1:B10')}`);
       const rows = response.values || [];
-      const hasEnv = rows.some((row: any) => String(row[0] || '').trim().toLowerCase() === 'environment');
+      const hasEnv = rows.some((row) => String(row[0] || '').trim().toLowerCase() === 'environment');
       if (!hasEnv) {
         await sheetsRequest(`/${spreadsheetId}/values/_Meta!A3:B3?valueInputOption=RAW`, 'PUT', {
           values: [['environment', 'production']],
@@ -791,7 +837,7 @@ const MIGRATIONS: Migration[] = [
       const start = rows.reduce((width, row) => Math.max(width, row.length), 0);
       const end = start + missing.length;
       const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
-      const journal = spreadsheet.sheets?.find((sheet: any) => sheet.properties.title === 'Journal');
+      const journal = spreadsheet.sheets?.find((sheet) => sheet.properties.title === 'Journal');
       if (!journal) throw new Error('Feuille Journal introuvable.');
       const { sheetId, gridProperties } = journal.properties;
       const requests: Record<string, unknown>[] = [];
@@ -837,7 +883,7 @@ export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1].version;
 async function ensureMetaSheet(spreadsheetId: string): Promise<void> {
   const spreadsheet = await sheetsRequest(`/${spreadsheetId}?includeGridData=false`);
   const sheets = spreadsheet.sheets || [];
-  if (sheets.some((s: any) => s.properties.title === '_Meta')) return;
+  if (sheets.some((sheet) => sheet.properties.title === '_Meta')) return;
 
   await sheetsRequest(`/${spreadsheetId}:batchUpdate`, 'POST', {
     requests: [{
@@ -887,7 +933,7 @@ export function clearEnvironmentCache(spreadsheetId?: string) {
 
 /**
  * Read the environment value from the _Meta sheet.
- * Defaults to 'production' if missing or on error.
+ * Defaults to 'production' if the environment key is missing and throws if the sheet cannot be read.
  */
 export async function getEnvironment(spreadsheetId: string): Promise<string> {
   if (environmentCache.has(spreadsheetId)) {
@@ -905,8 +951,9 @@ export async function getEnvironment(spreadsheetId: string): Promise<string> {
     }
     environmentCache.set(spreadsheetId, env);
     return env;
-  } catch {
-    return 'production';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Impossible de lire l'environnement du dépôt : ${message}`);
   }
 }
 
@@ -967,6 +1014,10 @@ async function writeSafeMode(spreadsheetId: string, enabled: boolean): Promise<v
 }
 
 export const PRODUCTION_DOMAIN = 'jicompta.web.app';
+
+export function defaultEnvironmentForHost(hostname?: string): 'production' | 'test' {
+  return (hostname ?? window.location.hostname) === PRODUCTION_DOMAIN ? 'production' : 'test';
+}
 
 /**
  * Verify that the current hostname is permitted to access the spreadsheet's environment.
@@ -1061,7 +1112,7 @@ async function migrateSpreadsheet(spreadsheetId: string): Promise<number | undef
 async function detectSetupInFolder(folderComptabiliteId: string, folderName: string): Promise<SetupConfig | null> {
   // Search for "Compta" spreadsheet in the folder
   const spreadsheetQuery = `name='Compta' and '${folderComptabiliteId}' in parents and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`;
-  const spreadsheetResponse = await driveRequest(`/files?q=${encodeURIComponent(spreadsheetQuery)}&fields=files(id,name,createdTime)`);
+  const spreadsheetResponse = (await driveRequest(`/files?q=${encodeURIComponent(spreadsheetQuery)}&fields=files(id,name,createdTime)`))!;
 
   if (!spreadsheetResponse.files || spreadsheetResponse.files.length === 0) {
     return null;
@@ -1071,11 +1122,11 @@ async function detectSetupInFolder(folderComptabiliteId: string, folderName: str
 
   // Find subfolders (Factures, Recus, Modeles)
   const subfolderQuery = `'${folderComptabiliteId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`;
-  const subfoldersResponse = await driveRequest(`/files?q=${encodeURIComponent(subfolderQuery)}&fields=files(id,name)`);
+  const subfoldersResponse = (await driveRequest(`/files?q=${encodeURIComponent(subfolderQuery)}&fields=files(id,name)`))!;
 
-  const facturesFolder = subfoldersResponse.files?.find((f: any) => f.name === 'Factures');
-  const recusFolder = subfoldersResponse.files?.find((f: any) => f.name === 'Recus');
-  const templatesFolder = subfoldersResponse.files?.find((f: any) => f.name === 'Modeles');
+  const facturesFolder = subfoldersResponse.files?.find((file) => file.name === 'Factures');
+  const recusFolder = subfoldersResponse.files?.find((file) => file.name === 'Recus');
+  const templatesFolder = subfoldersResponse.files?.find((file) => file.name === 'Modeles');
 
   if (!facturesFolder || !recusFolder || !templatesFolder) {
     return null;
@@ -1083,10 +1134,10 @@ async function detectSetupInFolder(folderComptabiliteId: string, folderName: str
 
   // Find templates in Modeles folder
   const templateQuery = `'${templatesFolder.id}' in parents and name contains 'Modèle' and mimeType='application/vnd.google-apps.document' and trashed=false`;
-  const templatesResponse = await driveRequest(`/files?q=${encodeURIComponent(templateQuery)}&fields=files(id,name)`);
+  const templatesResponse = (await driveRequest(`/files?q=${encodeURIComponent(templateQuery)}&fields=files(id,name)`))!;
 
-  const factureTemplate = templatesResponse.files?.find((f: any) => f.name.includes('Facture'));
-  const recuTemplate = templatesResponse.files?.find((f: any) => f.name.includes('Reçu'));
+  const factureTemplate = templatesResponse.files?.find((file) => file.name.includes('Facture'));
+  const recuTemplate = templatesResponse.files?.find((file) => file.name.includes('Reçu'));
 
   if (!factureTemplate || !recuTemplate) {
     return null;
@@ -1099,7 +1150,7 @@ async function detectSetupInFolder(folderComptabiliteId: string, folderName: str
     folderComptabiliteId,
     folderFacturesId: facturesFolder.id,
     folderRecusId: recusFolder.id,
-    setupDate: spreadsheetResponse.files[0].createdTime,
+    setupDate: spreadsheetResponse.files[0].createdTime!,
     version: '1.0',
     folderName,
   };
@@ -1111,7 +1162,7 @@ async function detectSetupInFolder(folderComptabiliteId: string, folderName: str
 export async function checkExistingSetup(folderName: string = 'Comptabilite'): Promise<SetupConfig | null> {
   try {
     const folderQuery = `name='${folderName}' and mimeType='application/vnd.google-apps.folder' and trashed=false`;
-    const folderResponse = await driveRequest(`/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)`);
+    const folderResponse = (await driveRequest(`/files?q=${encodeURIComponent(folderQuery)}&fields=files(id,name)`))!;
 
     if (!folderResponse.files || folderResponse.files.length === 0) {
       return null;
@@ -1147,7 +1198,8 @@ export async function checkExistingSetupById(folderId: string): Promise<SetupCon
  */
 export async function autoSetup(
   folderName: string = 'Comptabilite',
-  onProgress?: (step: string, progress: number) => void
+  onProgress?: (step: string, progress: number) => void,
+  environment: 'production' | 'test' = defaultEnvironmentForHost()
 ): Promise<SetupConfig> {
   try {
     // Step 1: Create folders
@@ -1156,7 +1208,7 @@ export async function autoSetup(
 
     // Step 2: Create spreadsheet
     onProgress?.('Création du tableur Compta...', 40);
-    const spreadsheetId = await createSpreadsheet(folders.folderComptabiliteId);
+    const spreadsheetId = await createSpreadsheet(folders.folderComptabiliteId, environment);
 
     // Step 3: Create facture template
     onProgress?.('Création du template de facture...', 60);
@@ -1507,19 +1559,19 @@ export async function createBackup(spreadsheetId: string, parentFolderId: string
   console.log(`Creating backup: ${backupName}`);
 
   // Copy the spreadsheet
-  const copyResult = await driveRequest(
+  const copyResult = (await driveRequest(
     `/files/${spreadsheetId}/copy`,
     'POST',
     {
       name: backupName,
       parents: [parentFolderId],
     }
-  );
+  ))!;
 
   console.log(`Backup created with ID: ${copyResult.id}`);
 
   return {
-    id: copyResult.id,
+    id: copyResult.id!,
     name: backupName,
     createdTime: copyResult.createdTime || new Date().toISOString(),
     date: dateStr,
@@ -1536,11 +1588,11 @@ export async function listBackups(parentFolderId: string): Promise<Backup[]> {
 
   // Search for files with name starting with "compta_backup_"
   const query = `name contains 'compta_backup_' and '${parentFolderId}' in parents and trashed=false`;
-  const result = await driveRequest(
+  const result = (await driveRequest(
     `/files?q=${encodeURIComponent(query)}&fields=files(id,name,createdTime)&orderBy=createdTime desc`
-  );
+  ))!;
 
-  const backups: Backup[] = (result.files || []).map((file: any) => {
+  const backups: Backup[] = (result.files || []).map((file) => {
     // Extract date and time from name (compta_backup_YYMMDD_HHMMSS)
     const match = file.name.match(/compta_backup_(\d{6})_(\d{6})/);
     const date = match ? match[1] : '';
@@ -1549,7 +1601,7 @@ export async function listBackups(parentFolderId: string): Promise<Backup[]> {
     return {
       id: file.id,
       name: file.name,
-      createdTime: file.createdTime,
+      createdTime: file.createdTime!,
       date,
       time,
     };

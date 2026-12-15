@@ -3,7 +3,6 @@ import { server } from '../../mocks/server'
 import { http, HttpResponse } from 'msw'
 import { STORAGE_KEYS } from '@/constants'
 import { mockConfig, mockClients, mockPrestations, mockPaiements } from '../../mocks/data'
-import { formatCurrency } from '@/utils/currencyFormatter'
 import { generateFacture, generateRecu, generateTaxReport, extractDriveFileId, checkFileLinks, listRepositoryFiles } from '@/services/googleDocs'
 
 const DOCS_BASE = 'https://docs.googleapis.com/v1'

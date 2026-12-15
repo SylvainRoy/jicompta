@@ -5,7 +5,6 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useData } from '@/contexts/DataContext';
-import { useNotification } from '@/contexts/NotificationContext';
 import type { Prestation } from '@/types';
 import { ROUTES } from '@/constants';
 import Button from '@/components/common/Button';
@@ -176,7 +175,7 @@ export default function Prestations() {
       try {
         await deletePrestation(deletingPrestation);
         setDeletingPrestation(null);
-      } catch (error) {
+      } catch {
         // Error is handled in DataContext
         setDeletingPrestation(null);
       } finally {

@@ -4,7 +4,7 @@
  */
 
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import type { AuthUser, AuthState } from '@/types';
+import type { AuthState } from '@/types';
 import * as authService from '@/services/googleAuth';
 
 interface AuthContextValue extends AuthState {
