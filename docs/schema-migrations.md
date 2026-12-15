@@ -13,12 +13,12 @@ Every JiCompta spreadsheet contains a hidden `_Meta` sheet that tracks the curre
 | key            | value |
 |----------------|-------|
 | schema_version | 6     |
-| environment | production |
+| environment | `production` on `jicompta.web.app`, `test` on other hosts for new setups |
 | revision       | 0     |
 | last_paiement_reference | |
 
-- **New setups** (`autoSetup()`): The `_Meta` sheet is created with `schema_version` set to the latest version. No migrations run.
-- **Existing setups** (pre-framework spreadsheets): On first load, `ensureMetaSheet()` creates the `_Meta` sheet with version `0`, meaning all migrations are pending.
+- **New setups** (`autoSetup()`): The `_Meta` sheet is created with `schema_version` set to the latest version and the environment set to `production` only on `jicompta.web.app` (`test` on other hosts). No migrations run.
+- **Existing setups** (pre-framework spreadsheets): On first load, `ensureMetaSheet()` creates the `_Meta` sheet with version `0`, meaning all migrations are pending. The `add_environment_to_meta` migration continues to initialize legacy spreadsheets as `production`.
 
 ### Migration Registry
 

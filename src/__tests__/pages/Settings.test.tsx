@@ -180,6 +180,82 @@ describe('Settings page', () => {
       mockConfig.spreadsheetId
     ))
     await waitFor(() => expect(reloadAfterRestore).toHaveBeenCalledOnce())
+    await waitFor(() => expect(mockBackupService.listBackups).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows the preview error and retries until the restore preview succeeds', async () => {
+    const user = userEvent.setup()
+    const backup = {
+      id: 'retry-backup',
+      name: 'compta_backup_260101_120000',
+      createdTime: '2026-01-01T12:00:00Z',
+      date: '260101',
+      time: '120000',
+    }
+    const preview = {
+      report: cleanReport,
+      schemaVersion: 5,
+      counts: {
+        clients: 0,
+        typesPrestations: 0,
+        prestations: 0,
+        paiements: 0,
+        depenses: 0,
+      },
+    }
+    mockBackupService.listBackups.mockResolvedValue([backup])
+    mockBackupService.previewBackup
+      .mockRejectedValueOnce(new Error('HTTP 429'))
+      .mockResolvedValueOnce(preview)
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Restaurer' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Impossible de préparer l’aperçu de cette sauvegarde : HTTP 429'
+    )
+    const restoreButtons = screen.getAllByRole('button', { name: 'Restaurer' })
+    const confirmButton = restoreButtons[restoreButtons.length - 1]
+    expect(confirmButton).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Réessayer' }))
+
+    expect(await screen.findByText('Clients : 0')).toBeInTheDocument()
+    expect(mockBackupService.previewBackup).toHaveBeenNthCalledWith(2, backup.id)
+    expect(confirmButton).toBeEnabled()
+  })
+
+  it('reloads the backup list even when a restore fails', async () => {
+    const user = userEvent.setup()
+    const backup = {
+      id: 'failed-restore-backup',
+      name: 'compta_backup_260101_120000',
+      createdTime: '2026-01-01T12:00:00Z',
+      date: '260101',
+      time: '120000',
+    }
+    mockBackupService.listBackups.mockResolvedValue([backup])
+    mockBackupService.previewBackup.mockResolvedValue({
+      report: cleanReport,
+      schemaVersion: 5,
+      counts: {
+        clients: 0,
+        typesPrestations: 0,
+        prestations: 0,
+        paiements: 0,
+        depenses: 0,
+      },
+    })
+    mockBackupService.restoreFromBackup.mockRejectedValue(new Error('restore failed'))
+    renderPage()
+
+    await user.click(await screen.findByRole('button', { name: 'Restaurer' }))
+    await screen.findByText('Clients : 0')
+    const restoreButtons = screen.getAllByRole('button', { name: 'Restaurer' })
+    await user.click(restoreButtons[restoreButtons.length - 1])
+
+    await waitFor(() => expect(mockBackupService.restoreFromBackup).toHaveBeenCalledOnce())
+    await waitFor(() => expect(mockBackupService.listBackups).toHaveBeenCalledTimes(2))
   })
 
   it('disables restore and shows the update message for a future-schema backup', async () => {

@@ -8,7 +8,7 @@
 
 import { getAccessToken } from './googleAuth';
 import { getConfigValue, LATEST_SCHEMA_VERSION, verifyEnvironmentAccess } from './googleSetup';
-import { API_LIMITS, REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
+import { REQUIRED_COLUMNS, SHEET_TABS } from '@/constants';
 import type {
   Client,
   TypePrestation,
@@ -22,6 +22,7 @@ import { auditDatabaseReport } from '@/utils/auditDatabase';
 import type { AuditIssue, AuditReport } from '@/utils/auditDatabase';
 import { checkFileLinks, listRepositoryFiles } from './googleDocs';
 import type { FileLinkToCheck } from './googleDocs';
+import { fetchWithRetry, setRetryBaseDelay as setApiRetryBaseDelay } from './apiRetry';
 
 const BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -283,38 +284,17 @@ export async function sheetsRequest<T>(
     options.body = JSON.stringify(body);
   }
 
-  const normalizedMethod = method.toUpperCase();
-  let failures = 0;
-  while (true) {
-    let response: Response;
-    try {
-      response = await fetch(url, options);
-    } catch (cause) {
-      const canRetry = normalizedMethod === 'GET' && failures < API_LIMITS.MAX_RETRIES - 1;
-      if (!canRetry) throw cause;
-      await new Promise((resolve) => setTimeout(resolve, retryBaseDelay * 2 ** failures));
-      failures++;
-      continue;
-    }
+  const response = await fetchWithRetry(url, options);
+  if (response.ok) return response.json();
 
-    if (response.ok) return response.json();
-
-    const responseError = await response.json().catch(() => ({ error: 'Unknown error' }));
-    const error = new Error(responseError.error?.message || 'API request failed') as Error & { status: number };
-    error.status = response.status;
-    const canRetry =
-      response.status === 429 ||
-      (normalizedMethod === 'GET' && response.status >= 500);
-    if (!canRetry || failures >= API_LIMITS.MAX_RETRIES - 1) throw error;
-    await new Promise((resolve) => setTimeout(resolve, retryBaseDelay * 2 ** failures));
-    failures++;
-  }
+  const responseError = await response.json().catch(() => ({ error: 'Unknown error' }));
+  const error = new Error(responseError.error?.message || 'API request failed') as Error & { status: number };
+  error.status = response.status;
+  throw error;
 }
 
-let retryBaseDelay: number = API_LIMITS.RETRY_DELAY;
-
 export function setRetryBaseDelay(ms: number): void {
-  retryBaseDelay = ms;
+  setApiRetryBaseDelay(ms);
 }
 
 const DATA_SHEETS = [

@@ -16,6 +16,7 @@ import {
   type WriteSnapshot,
 } from './googleSheets';
 import { withWriteLock } from './writeLock';
+import { fetchWithRetry } from './apiRetry';
 
 const SHEETS_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -88,9 +89,12 @@ async function sheetsRequest(endpoint: string, method: string = 'GET', body?: un
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(url, options);
+  const response = await fetchWithRetry(url, options);
 
   if (!response.ok) {
+    if (response.status === 429) {
+      throw new Error('Quota de requêtes Google dépassé (HTTP 429). Réessayez dans une minute.');
+    }
     const error = await response.text();
     throw new Error(`Sheets API error: ${response.status} - ${error}`);
   }
@@ -118,9 +122,12 @@ async function driveRequest(endpoint: string, method: string = 'GET', body?: unk
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(url, options);
+  const response = await fetchWithRetry(url, options);
 
   if (!response.ok) {
+    if (response.status === 429) {
+      throw new Error('Quota de requêtes Google dépassé (HTTP 429). Réessayez dans une minute.');
+    }
     const error = await response.text();
     throw new Error(`Drive API error: ${response.status} - ${error}`);
   }
@@ -212,7 +219,10 @@ export async function createFolderStructure(folderName: string = 'Comptabilite')
 /**
  * Create the Compta spreadsheet with all sheets and headers
  */
-export async function createSpreadsheet(folderId: string): Promise<string> {
+export async function createSpreadsheet(
+  folderId: string,
+  environment: 'production' | 'test' = defaultEnvironmentForHost()
+): Promise<string> {
   const spreadsheet = await sheetsRequest('', 'POST', {
     properties: {
       title: 'Compta',
@@ -312,7 +322,7 @@ export async function createSpreadsheet(folderId: string): Promise<string> {
       values: [
         ['key', 'value'],
         ['schema_version', String(LATEST_SCHEMA_VERSION)],
-        ['environment', 'production'],
+        ['environment', environment],
         ['revision', '0'],
         ['last_paiement_reference', ''],
       ],
@@ -886,7 +896,7 @@ export function clearEnvironmentCache(spreadsheetId?: string) {
 
 /**
  * Read the environment value from the _Meta sheet.
- * Defaults to 'production' if missing or on error.
+ * Defaults to 'production' if the environment key is missing and throws if the sheet cannot be read.
  */
 export async function getEnvironment(spreadsheetId: string): Promise<string> {
   if (environmentCache.has(spreadsheetId)) {
@@ -904,8 +914,9 @@ export async function getEnvironment(spreadsheetId: string): Promise<string> {
     }
     environmentCache.set(spreadsheetId, env);
     return env;
-  } catch {
-    return 'production';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Impossible de lire l'environnement du dépôt : ${message}`);
   }
 }
 
@@ -951,6 +962,10 @@ export async function setSafeMode(spreadsheetId: string, enabled: boolean): Prom
 }
 
 export const PRODUCTION_DOMAIN = 'jicompta.web.app';
+
+export function defaultEnvironmentForHost(hostname?: string): 'production' | 'test' {
+  return (hostname ?? window.location.hostname) === PRODUCTION_DOMAIN ? 'production' : 'test';
+}
 
 /**
  * Verify that the current hostname is permitted to access the spreadsheet's environment.
@@ -1113,7 +1128,8 @@ export async function checkExistingSetupById(folderId: string): Promise<SetupCon
  */
 export async function autoSetup(
   folderName: string = 'Comptabilite',
-  onProgress?: (step: string, progress: number) => void
+  onProgress?: (step: string, progress: number) => void,
+  environment: 'production' | 'test' = defaultEnvironmentForHost()
 ): Promise<SetupConfig> {
   try {
     // Step 1: Create folders
@@ -1122,7 +1138,7 @@ export async function autoSetup(
 
     // Step 2: Create spreadsheet
     onProgress?.('Création du tableur Compta...', 40);
-    const spreadsheetId = await createSpreadsheet(folders.folderComptabiliteId);
+    const spreadsheetId = await createSpreadsheet(folders.folderComptabiliteId, environment);
 
     // Step 3: Create facture template
     onProgress?.('Création du template de facture...', 60);
