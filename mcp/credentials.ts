@@ -61,8 +61,9 @@ export async function saveRefreshToken(token: string): Promise<void> {
 }
 
 export async function loadRefreshToken(): Promise<string> {
-  const stored = await readFile(sessionFile).catch(() => {
-    throw new Error('No readable JiCompta MCP session. Run the login command first.');
+  const stored = await readFile(sessionFile).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') throw new MissingSessionError();
+    throw new Error('Cannot read the JiCompta MCP session file. Check its permissions.');
   });
   const key = await encryptionKey(false);
   try {
@@ -71,5 +72,11 @@ export async function loadRefreshToken(): Promise<string> {
     return Buffer.concat([decipher.update(stored.subarray(28)), decipher.final()]).toString('utf8');
   } catch {
     throw new Error('Could not decrypt the JiCompta MCP session. Run login again.');
+  }
+}
+
+export class MissingSessionError extends Error {
+  constructor() {
+    super('No readable JiCompta MCP session. Run the login command first.');
   }
 }

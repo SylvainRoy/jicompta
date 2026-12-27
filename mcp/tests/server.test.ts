@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -92,6 +95,34 @@ describe('read tools', () => {
 });
 
 describe('stdio', () => {
+  it.skipIf(process.platform === 'win32')('launches by folder ID or login through a symlink from another directory', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'jicompta launcher '));
+    const launcher = join(home, 'launcher');
+    const target = fileURLToPath(new URL('../bin/jicompta-mcp', import.meta.url));
+    try {
+      symlinkSync(target, launcher);
+      const env = { HOME: home, JICOMPTA_NODE: process.execPath, PATH: process.env.PATH ?? '' };
+      const transport = new StdioClientTransport({ command: launcher, args: ['folder-id'], cwd: home, env, stderr: 'pipe' });
+      const client = new Client(clientInfo);
+      try {
+        await client.connect(transport, { timeout: 8_000 });
+        expect((await client.listTools()).tools.map(({ name }) => name)).toContain('login');
+      } finally {
+        await client.close();
+      }
+
+      const loginStart = spawnSync(launcher, ['login'], {
+        cwd: home, encoding: 'utf8', timeout: 8_000,
+        env,
+      });
+      expect(loginStart.status, loginStart.stderr).toBe(1);
+      expect(loginStart.stderr).toContain('Provide a Google Desktop OAuth client');
+      expect(loginStart.stdout).toBe('');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 12_000);
+
   it('completes a spawned SDK handshake without mixing diagnostics into stdout', async () => {
     const entry = fileURLToPath(new URL('./stdio-fixture.ts', import.meta.url));
     const transport = new StdioClientTransport({

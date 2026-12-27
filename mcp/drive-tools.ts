@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import type { SetupConfig } from '@/services/googleSetup';
 import {
   DriveScopeError, GoogleRequestError, driveRequest, fileFields, fileId, folderMime,
   nativePrefix, resourceHeaders, scopedDrive, sheetMime, type DriveFile,
@@ -67,7 +68,7 @@ async function readBytes(response: Response, limit: number) {
   return Buffer.concat(chunks, length);
 }
 
-export function registerDriveTools(server: McpServer, repositoryId: string) {
+export function registerDriveTools(server: McpServer, config: SetupConfig) {
   const cursors = new Map<string, Cursor>();
   server.registerTool('drive_list', {
     description: 'List files in a repository folder, optionally recursively. Repeat options and pass nextPageToken to continue.',
@@ -76,7 +77,8 @@ export function registerDriveTools(server: McpServer, repositoryId: string) {
       limit: z.number().int().min(1).max(100).default(50), pageToken: z.string().uuid().optional(),
     },
     annotations: { readOnlyHint: true },
-  }, async ({ folderId = repositoryId, recursive, limit, pageToken }) => {
+  }, async ({ folderId = config.folderComptabiliteId, recursive, limit, pageToken }) => {
+    const repositoryId = config.folderComptabiliteId;
     const scope = scopedDrive(repositoryId);
     const cursor = pageToken ? cursors.get(pageToken) : { folderId, recursive, queue: [folderId], seen: new Set<string>() };
     if (!cursor || cursor.folderId !== folderId || cursor.recursive !== recursive) throw new Error('Invalid or expired page token.');
@@ -120,7 +122,7 @@ export function registerDriveTools(server: McpServer, repositoryId: string) {
     description: 'Read Drive metadata, resolving shortcuts to targets inside the repository.',
     inputSchema: { id: fileId }, annotations: { readOnlyHint: true },
   }, async ({ id }) => {
-    const { file } = await scopedDrive(repositoryId).resolve(id);
+    const { file } = await scopedDrive(config.folderComptabiliteId).resolve(id);
     return jsonResult({ requestedId: id, file });
   });
 
@@ -129,7 +131,7 @@ export function registerDriveTools(server: McpServer, repositoryId: string) {
     inputSchema: { id: fileId, format: z.enum(['text', 'csv', 'pdf']).optional(), maxBytes: z.number().int().min(1).max(maxBytes).default(maxBytes) },
     annotations: { readOnlyHint: true },
   }, async ({ id, format, maxBytes: limit }) => {
-    const { file, resourceKey } = await scopedDrive(repositoryId).resolve(id);
+    const { file, resourceKey } = await scopedDrive(config.folderComptabiliteId).resolve(id);
     const options = { headers: resourceHeaders(file.id, resourceKey) };
     let response: Response;
     let mimeType = file.mimeType;
@@ -152,8 +154,8 @@ export function registerDriveTools(server: McpServer, repositoryId: string) {
     description: 'Create a file with base64 content in a repository folder.',
     inputSchema: { folderId: fileId.optional(), name: nameSchema, mimeType: mimeSchema, description: z.string().optional(), base64: bodySchema },
     annotations: { destructiveHint: false },
-  }, async ({ folderId = repositoryId, name, mimeType, description, base64 }) => {
-    const { file: parent, resourceKey } = await scopedDrive(repositoryId).folder(folderId);
+  }, async ({ folderId = config.folderComptabiliteId, name, mimeType, description, base64 }) => {
+    const { file: parent, resourceKey } = await scopedDrive(config.folderComptabiliteId).folder(folderId);
     const request = metadataRequest({ name, mimeType, description, parents: [parent.id] }, content(base64), mimeType, resourceHeaders(parent.id, resourceKey));
     const response = await driveRequest('', { uploadType: 'multipart', fields: fileFields }, { method: 'POST', ...request }, true);
     return jsonResult({ file: await response.json() });
@@ -164,6 +166,7 @@ export function registerDriveTools(server: McpServer, repositoryId: string) {
     inputSchema: { id: fileId, name: nameSchema.optional(), description: z.string().optional(), folderId: fileId.optional(), mimeType: mimeSchema.optional(), base64: bodySchema.optional() },
     annotations: { destructiveHint: true },
   }, async ({ id, name, description, folderId, mimeType, base64 }) => {
+    const repositoryId = config.folderComptabiliteId;
     const scope = scopedDrive(repositoryId);
     const { file, resourceKey } = await scope.resolve(id);
     if (file.id === repositoryId && folderId !== undefined) throw new Error('Cannot move the repository root.');
@@ -193,6 +196,7 @@ export function registerDriveTools(server: McpServer, repositoryId: string) {
     description: 'Move a file inside the repository to the Drive trash (follows scoped shortcuts).',
     inputSchema: { id: fileId }, annotations: { destructiveHint: true },
   }, async ({ id }) => {
+    const repositoryId = config.folderComptabiliteId;
     const { file, resourceKey } = await scopedDrive(repositoryId).resolve(id);
     if (file.id === repositoryId) throw new Error('Cannot trash the repository root.');
     const request = metadataRequest({ trashed: true }, undefined, undefined, resourceHeaders(file.id, resourceKey));

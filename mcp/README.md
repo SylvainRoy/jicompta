@@ -7,13 +7,15 @@ This stdio-only server runs on the same machine as the MCP client. Pass one argu
 1. Install Node 22.13+ (22.x), or Node 24+. Run `npm ci` in this directory.
 2. In Google Cloud, enable the **Drive**, **Sheets**, and **Docs** APIs and configure the OAuth consent screen. For an external app in Testing, add your Google account as a test user. Google may expire refresh tokens for testing apps after seven days.
 3. Create a Google OAuth client of application type **Desktop app** (not Web application). Download its JSON as `~/.config/jicompta-mcp/oauth-client.json` and restrict file access to your user (`chmod 600` on Unix), or inject `JICOMPTA_GOOGLE_CLIENT_ID` and `JICOMPTA_GOOGLE_CLIENT_SECRET` through your local environment/secret manager. Do not put credentials in this repository or a shared MCP configuration.
-4. Run `npm run start -- login` in this directory. Open the printed Google authorization URL in your local browser. Sign into the account that can access the repository, approve the requested scopes, and return to the terminal. The callback listens only on loopback for login, not when serving MCP.
+4. Connect your MCP client as shown below, then call `get_repository`. On first use, or if Google access expires or lacks permissions, JiCompta tries to open your browser and returns a sign-in URL. Open that URL manually if needed, choose the account with repository access, and grant all permissions. Then retry the tool without restarting the server. The sign-in link expires after five minutes.
 
-The refresh token is encrypted in `~/.config/jicompta-mcp/session` (mode `0600` on Unix); the encryption key is held by your OS credential store. On Linux, use an unlocked Secret Service provider (such as GNOME Keyring or KWallet) accessible from the client process's desktop session. An expired or revoked Google session requires running login again.
+Use the MCP `login` tool to sign in again or switch accounts. The fallback is `./bin/jicompta-mcp login` from this directory. Sign-in temporarily opens a callback on the launcher machine's loopback interface; open the authorization URL in a browser that can reach that loopback address.
+
+The refresh token is encrypted in `~/.config/jicompta-mcp/session` (mode `0600` on Unix); the encryption key is held by your OS credential store. On Linux, use an unlocked Secret Service provider (such as GNOME Keyring or KWallet) accessible from the client process's desktop session.
 
 ## Connect your MCP client
 
-Use the same local user and machine as the login command. Replace `/abs/path/to/node` with your Node executable and `/abs/path/to/jicompta` with your checkout. Replace `DRIVE_FOLDER_ID` with the folder ID or exact name. Use absolute paths: clients need not launch the server from the repository.
+Use the same local user and machine as for login. Replace `/abs/path/to/jicompta` with your checkout path. The only argument, `FOLDER_ID`, is the part after `/folders/` in the repository's Google Drive URL (omit any query string). For several repositories, add one server entry per folder ID. The launcher finds Node on `PATH` or in the standard macOS Homebrew locations; if needed, set `JICOMPTA_NODE` in the client's environment to the Node executable.
 
 **Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (e.g. `~/.cursor/mcp.json`):
 
@@ -21,14 +23,8 @@ Use the same local user and machine as the login command. Replace `/abs/path/to/
 {
   "mcpServers": {
     "jicompta": {
-      "command": "/abs/path/to/node",
-      "args": [
-        "/abs/path/to/jicompta/mcp/node_modules/tsx/dist/cli.mjs",
-        "--tsconfig",
-        "/abs/path/to/jicompta/mcp/tsconfig.json",
-        "/abs/path/to/jicompta/mcp/main.ts",
-        "DRIVE_FOLDER_ID"
-      ]
+      "command": "/abs/path/to/jicompta/mcp/bin/jicompta-mcp",
+      "args": ["FOLDER_ID"]
     }
   }
 }
@@ -37,13 +33,10 @@ Use the same local user and machine as the login command. Replace `/abs/path/to/
 **Claude Code**:
 
 ```sh
-claude mcp add --transport stdio jicompta -- /abs/path/to/node \
-  /abs/path/to/jicompta/mcp/node_modules/tsx/dist/cli.mjs \
-  --tsconfig /abs/path/to/jicompta/mcp/tsconfig.json \
-  /abs/path/to/jicompta/mcp/main.ts DRIVE_FOLDER_ID
+claude mcp add --transport stdio jicompta -- /abs/path/to/jicompta/mcp/bin/jicompta-mcp FOLDER_ID
 ```
 
-**Devin**: In **Customize → MCPs**, add a custom **STDIO** server. Use the same **Command** and **Arguments** as in the JSON above (use the `command` and `args` values, not the `mcpServers` wrapper). Devin launches the command in its own environment; this does not connect a hosted Devin session to your laptop. That environment needs the checkout, Node, and its own local OAuth login with a working credential store before it can launch this server.
+**Devin**: In **Customize → MCPs**, add a custom **STDIO** server. Set **Command** to `/abs/path/to/jicompta/mcp/bin/jicompta-mcp` and add one **Arguments** entry: `FOLDER_ID`. Devin runs the launcher in its own environment, where it needs the checkout, Node, and its own OAuth login with a working credential store. Hosted Devin does not connect to a launcher on your laptop.
 
 After connecting, call `get_repository` to verify the selected repository. Diagnostics go to stderr; stdout is reserved for the MCP protocol.
 
@@ -52,6 +45,7 @@ After connecting, call `get_repository` to verify the selected repository. Diagn
 | Tools | Input and behavior |
 | --- | --- |
 | `get_repository` | Repository config, schema version, revision and environment. |
+| `login` | Start Google sign-in again or switch accounts. Complete the sign-in in your browser, then retry your tool. |
 | `list_clients`, `list_types_prestation`, `list_prestations`, `list_paiements`, `list_depenses` | List records with `limit`, `offset` and entity-specific exact-match filters. |
 | `get_<record>` | Read one record by stable `id`. |
 | `create_<record>` | Supply a `record` object. For paiements include `client` and `prestation_ids`; JiCompta derives the total, allocates the reference, and links the prestations. |

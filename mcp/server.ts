@@ -1,6 +1,7 @@
 import { Console } from 'node:console';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import {
   getClients, getDepenses, getPaiements, getPrestations, getTypesPrestations, sheetsRequest,
@@ -11,10 +12,9 @@ import { registerAuditTools } from './audit-tools';
 import { registerBackupTools } from './backup-tools';
 import { registerDocumentTools } from './document-tools';
 import { registerDriveTools } from './drive-tools';
-import type { GoogleSession } from './oauth';
 import { registerRawSheetTools } from './raw-sheet-tools';
 import { registerRecordWrites } from './record-writes';
-import { configureRepository } from './repository';
+import { createSignIn } from './sign-in';
 import { jsonResult } from './tool-result';
 
 type RecordIdentity = { id?: string; _rowNumber?: number };
@@ -73,8 +73,34 @@ function registerRecords<T extends RecordIdentity>(
   });
 }
 
-export function createMcpServer(config: SetupConfig): McpServer {
-  const server = new McpServer({ name: 'jicompta', version: '0.1.0' });
+class JiComptaServer extends McpServer {
+  constructor(private readonly signIn?: ReturnType<typeof createSignIn>) {
+    super({ name: 'jicompta', version: '0.1.0' });
+    if (signIn) {
+      this.server.onclose = signIn.close;
+      super.registerTool('login', {
+        description: 'Start Google sign-in again or switch Google accounts.',
+        inputSchema: {},
+      }, (_input, { signal }) => signIn.login(signal));
+    }
+  }
+
+  override registerTool: McpServer['registerTool'] = (name, options, callback) => {
+    const tool = super.registerTool(name, options, callback);
+    const runTool = this.signIn?.runTool;
+    if (runTool) {
+      const handler = callback;
+      tool.handler = (...args: unknown[]) => {
+        const { signal } = args.at(-1) as { signal: AbortSignal };
+        return runTool(async () => Reflect.apply(handler, undefined, args) as CallToolResult, signal);
+      };
+    }
+    return tool;
+  };
+}
+
+export function createMcpServer(config: SetupConfig, signIn?: ReturnType<typeof createSignIn>): McpServer {
+  const server = new JiComptaServer(signIn);
   server.registerTool('get_repository', {
     description: 'Get the configured Drive repository, schema version, revision and environment.',
     inputSchema: {},
@@ -105,11 +131,11 @@ export function createMcpServer(config: SetupConfig): McpServer {
     reference: (record, value) => record.reference === value,
   });
   registerRecords(server, 'depense', 'depenses', getDepenses, { compte: (record, value) => record.compte === value });
-  registerRecordWrites(server, config.spreadsheetId);
+  registerRecordWrites(server, config);
   registerAuditTools(server);
   registerBackupTools(server, config);
   registerDocumentTools(server, config);
-  registerDriveTools(server, config.folderComptabiliteId);
+  registerDriveTools(server, config);
   registerRawSheetTools(server, config);
   return server;
 }
@@ -118,8 +144,13 @@ export function routeDiagnosticsToStderr(): void {
   globalThis.console = new Console(process.stderr);
 }
 
-export async function serve(repository: string, session: GoogleSession): Promise<void> {
-  const config = await configureRepository(repository, session);
-  const server = createMcpServer(config);
+export function createSignInMcpServer(repository: string): McpServer {
+  const config = {} as SetupConfig;
+  return createMcpServer(config, createSignIn(repository, config));
+}
+
+export async function serve(repository: string): Promise<void> {
+  const server = createSignInMcpServer(repository);
   await server.connect(new StdioServerTransport());
+  process.stdin.once('end', () => { void server.close(); });
 }

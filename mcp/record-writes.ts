@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { MODES_ENCAISSEMENT } from '@/constants';
-import { getSafeMode } from '@/services/googleSetup';
+import { getSafeMode, type SetupConfig } from '@/services/googleSetup';
 import { loadSnapshot, logAudit, runDatabaseAudit, type DataSnapshot } from '@/services/googleSheets';
 import * as mutations from '@/services/mutations';
 import { CommittedRefreshError, StaleDataError, TransactionRejectedError } from '@/services/transaction';
@@ -86,13 +86,13 @@ interface Target<T extends Entity> {
   remove: (original: T, safeMode: boolean) => ReturnType<RunMutation>;
 }
 
-function registerTarget<T extends Entity>(server: McpServer, spreadsheetId: string, target: Target<T>) {
+function registerTarget<T extends Entity>(server: McpServer, config: SetupConfig, target: Target<T>) {
   const { kind, rows, changes, update, remove } = target;
   server.registerTool(`update_${kind}`, {
     description: `Update only the supplied fields of a JiCompta ${kind} by stable ID.`,
     inputSchema: { id: idSchema, changes: changes.refine((value) => Object.keys(value).length > 0, 'Provide at least one changed field.'), expected: expectedSchema },
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, ({ id, changes, expected }) => mutationResult(spreadsheetId, async (safeMode) => {
+  }, ({ id, changes, expected }) => mutationResult(config.spreadsheetId, async (safeMode) => {
     const original = findRecord(rows(await loadSnapshot()), kind, id, expected);
     return update(original, { ...original, ...changes }, safeMode);
   }, id));
@@ -100,52 +100,52 @@ function registerTarget<T extends Entity>(server: McpServer, spreadsheetId: stri
     description: `Delete a JiCompta ${kind} by stable ID, subject to existing business rules.`,
     inputSchema: { id: idSchema, expected: expectedSchema },
     annotations: { readOnlyHint: false, destructiveHint: true },
-  }, ({ id, expected }) => mutationResult(spreadsheetId, async (safeMode) => {
+  }, ({ id, expected }) => mutationResult(config.spreadsheetId, async (safeMode) => {
     const original = findRecord(rows(await loadSnapshot()), kind, id, expected);
     return remove(original, safeMode);
   }, id));
 }
 
 function registerCreate<T>(
-  server: McpServer, spreadsheetId: string, kind: string, schema: z.ZodType<T>,
+  server: McpServer, config: SetupConfig, kind: string, schema: z.ZodType<T>,
   add: (value: T, safeMode: boolean) => ReturnType<RunMutation>,
 ) {
   server.registerTool(`create_${kind}`, {
     description: `Create a JiCompta ${kind}.`,
     inputSchema: { record: schema },
     annotations: { readOnlyHint: false, destructiveHint: false },
-  }, ({ record }) => mutationResult(spreadsheetId, (safeMode) => add(record, safeMode)));
+  }, ({ record }) => mutationResult(config.spreadsheetId, (safeMode) => add(record, safeMode)));
 }
 
-export function registerRecordWrites(server: McpServer, spreadsheetId: string) {
-  registerCreate(server, spreadsheetId, 'client', client.extend({ email: text.default('') }), mutations.addClient);
-  registerCreate(server, spreadsheetId, 'type_prestation', typePrestation, mutations.addTypePrestation);
-  registerCreate(server, spreadsheetId, 'prestation', prestation, mutations.addPrestation);
-  registerCreate(server, spreadsheetId, 'depense', depense, mutations.addDepense);
-  registerCreate(server, spreadsheetId, 'paiement', paiement.extend({
+export function registerRecordWrites(server: McpServer, config: SetupConfig) {
+  registerCreate(server, config, 'client', client.extend({ email: text.default('') }), mutations.addClient);
+  registerCreate(server, config, 'type_prestation', typePrestation, mutations.addTypePrestation);
+  registerCreate(server, config, 'prestation', prestation, mutations.addPrestation);
+  registerCreate(server, config, 'depense', depense, mutations.addDepense);
+  registerCreate(server, config, 'paiement', paiement.extend({
     client: text, prestation_ids: z.array(idSchema).min(1),
   }), async ({ prestation_ids, ...fields }, safeMode) => {
     const { prestations } = await loadSnapshot();
     const selected = prestation_ids.map((id) => findRecord(prestations, 'prestation', id));
     return mutations.addPaiement(fields, selected, safeMode);
   });
-  registerTarget(server, spreadsheetId, {
+  registerTarget(server, config, {
     kind: 'client', rows: (snapshot) => snapshot.clients, changes: client.partial(),
     update: mutations.updateClient, remove: mutations.deleteClient,
   });
-  registerTarget(server, spreadsheetId, {
+  registerTarget(server, config, {
     kind: 'type_prestation', rows: (snapshot) => snapshot.typesPrestations, changes: typePrestation.partial(),
     update: mutations.updateTypePrestation, remove: mutations.deleteTypePrestation,
   });
-  registerTarget(server, spreadsheetId, {
+  registerTarget(server, config, {
     kind: 'prestation', rows: (snapshot) => snapshot.prestations, changes: prestation.partial(),
     update: mutations.updatePrestation, remove: mutations.deletePrestation,
   });
-  registerTarget(server, spreadsheetId, {
+  registerTarget(server, config, {
     kind: 'depense', rows: (snapshot) => snapshot.depenses, changes: depense.partial(),
     update: mutations.updateDepense, remove: mutations.deleteDepense,
   });
-  registerTarget(server, spreadsheetId, {
+  registerTarget(server, config, {
     kind: 'paiement', rows: (snapshot) => snapshot.paiements, changes: paiement,
     update: mutations.updatePaiement, remove: mutations.deletePaiement,
   });

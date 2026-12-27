@@ -1,0 +1,39 @@
+#!/bin/sh
+set -eu
+
+launcher=$0
+case $launcher in
+  */*) ;;
+  *) launcher=$(command -v "$launcher") ;;
+esac
+case $launcher in
+  /*) ;;
+  *) launcher=$PWD/$launcher ;;
+esac
+while [ -L "$launcher" ]; do
+  target=$(readlink "$launcher")
+  case $target in
+    /*) launcher=$target ;;
+    *) launcher=${launcher%/*}/$target ;;
+  esac
+done
+mcp_dir=$(CDPATH= cd -P "${launcher%/*}/.." && pwd -P)
+
+node=${JICOMPTA_NODE:-}
+if [ -z "$node" ]; then
+  node=$(command -v node || true)
+  if [ -z "$node" ]; then
+    for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
+      if [ -x "$candidate" ]; then
+        node=$candidate
+        break
+      fi
+    done
+  fi
+fi
+if [ -z "$node" ]; then
+  printf '%s\n' 'Node.js not found. Install Node.js or set JICOMPTA_NODE to its executable path.' >&2
+  exit 1
+fi
+
+exec "$node" "$mcp_dir/node_modules/tsx/dist/cli.mjs" --tsconfig "$mcp_dir/tsconfig.json" "$mcp_dir/main.ts" "$@"

@@ -1,4 +1,4 @@
-import { loadGoogleSession, login } from './oauth';
+import { login } from './oauth';
 import { routeDiagnosticsToStderr, serve } from './server';
 
 routeDiagnosticsToStderr();
@@ -11,7 +11,7 @@ async function main() {
   if (argument === 'login') {
     await login();
   } else {
-    await serve(argument.trim(), await loadGoogleSession());
+    await serve(argument.trim());
   }
 }
 
